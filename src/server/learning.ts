@@ -11,6 +11,7 @@ export interface SqlCard {
   id: string;
   sql: string;
   label: string;
+  retired?: boolean;
 }
 
 export interface CardSlot {
@@ -19,6 +20,7 @@ export interface CardSlot {
   suffix?: string;
   initial?: string;
   stage?: string;
+  requiredSql?: string;
 }
 
 export interface Question {
@@ -34,6 +36,7 @@ export interface Question {
   cards?: SqlCard[];
   slots?: CardSlot[];
   mode?: 'assemble' | 'repair' | 'multi';
+  guidance?: { opening: string; slots: string[] };
   hints?: string[];
   reference?: string[];
   explanation: string;
@@ -148,7 +151,7 @@ export function assembleCards(question: Question, placement: (string | null)[]):
   for (const [index, slot] of slots.entries()) {
     const id = placement[index];
     const card = id === null ? undefined : byId.get(id);
-    if (!card) return null;
+    if (!card || (slot.requiredSql !== undefined && card.sql.trim() !== slot.requiredSql)) return null;
     clauses.push(`${slot.prefix ?? ''}${card.sql}${slot.suffix ?? ''}`);
   }
   return clauses.join(' ');

@@ -1,6 +1,6 @@
 import './styles.css'
 import { api, ApiError } from './api'
-import { composeSql, isCardAnswerComplete, isCardQuestion, place, placements, renderCardBuilder } from './cards'
+import { type CardSelection, composeSql, isCardAnswerComplete, isCardQuestion, place, placements, renderCardBuilder } from './cards'
 import { clearSubmittedLocalDrafts, DraftSession, localActivities } from './drafts'
 import { SqlRunner, sqlRunner } from './sql'
 import { clearPending, sendSubmission, submissionPending } from './submissions'
@@ -44,7 +44,7 @@ let schemaOpen = false
 let schema: SqlResult | undefined
 let schemaRequest: Promise<SqlResult> | undefined
 let schemaVersion: string | undefined
-const selectedCards = new Map<string, { cardId: string; slot?: number }>()
+const selectedCards = new Map<string, CardSelection>()
 const undoCards = new Map<string, (string | null)[][]>()
 const shownHints = new Map<string, number>()
 const openReferences = new Set<string>()
@@ -251,6 +251,8 @@ function questionContent(question: Question, showFeedback: boolean) {
   const answer = active?.data.answers[question.id] ?? {}
   const builder = isCardQuestion(question) ? renderCardBuilder(question, answer, {
     selected: selectedCards.get(question.id),
+    guidance: showFeedback ? question.guidance : undefined,
+    slotFirst: showFeedback,
     undoCount: undoCards.get(question.id)?.length ?? 0,
     disabled: !canAnswer(),
     escape: escapeHtml,
@@ -587,26 +589,40 @@ function editCards(action: string, id: string, rawIndex?: string, cardId?: strin
   if (!question || !isCardQuestion(question)) return
   const values = placements(question, active.data.answers[id])
   const selected = selectedCards.get(id)
+  const slotFirst = active.activity.kind !== 'exam'
   const index = rawIndex === undefined ? -1 : Number(rawIndex)
   const stack = undoCards.get(id) ?? []
   let next = values
   let focusIndex = index
 
   if (action === 'pick-card' && cardId && !values.includes(cardId) && question.cards.some(card => card.id === cardId)) {
-    if (selected?.cardId === cardId && selected.slot === undefined) {
+    const target = selected?.kind === 'slot' ? selected.index : selected?.slot
+    if (slotFirst && target !== undefined) {
+      next = place(values, cardId, target)
+      focusIndex = target
+      selectedCards.delete(id)
+    } else if (selected?.kind === 'card' && selected.cardId === cardId && selected.slot === undefined) {
       selectedCards.delete(id)
     } else {
-      selectedCards.set(id, { cardId })
+      selectedCards.set(id, { kind: 'card', cardId })
       const firstEmpty = values.indexOf(null)
       focusIndex = firstEmpty < 0 ? 0 : firstEmpty
     }
   } else if (action === 'place-card' && Number.isInteger(index) && index >= 0 && index < values.length) {
     const present = values[index]
-    if (selected) {
+    if (selected?.kind === 'card') {
       next = place(values, selected.cardId, index, selected.slot)
       selectedCards.delete(id)
+    } else if (selected?.kind === 'slot' && selected.index === index) {
+      selectedCards.delete(id)
+    } else if (selected?.kind === 'slot' && present) {
+      next = place(values, present, selected.index, index)
+      focusIndex = selected.index
+      selectedCards.delete(id)
     } else if (present) {
-      selectedCards.set(id, { cardId: present, slot: index })
+      selectedCards.set(id, { kind: 'card', cardId: present, slot: index })
+    } else if (slotFirst) {
+      selectedCards.set(id, { kind: 'slot', index })
     } else {
       message = '카드 모음에서 놓을 카드를 먼저 골라 주세요.'
     }
@@ -619,7 +635,8 @@ function editCards(action: string, id: string, rawIndex?: string, cardId?: strin
     selectedCards.delete(id)
     focusIndex = Math.max(0, values.findIndex((tile, slot) => tile !== next[slot]))
   } else if (action === 'clear-card') {
-    focusIndex = selected?.slot ?? values.indexOf(null)
+    focusIndex = selected?.kind === 'slot' ? selected.index : selected?.slot ?? values.indexOf(null)
+    cardId = selected?.kind === 'card' ? selected.cardId : undefined
     selectedCards.delete(id)
   }
 
@@ -631,8 +648,20 @@ function editCards(action: string, id: string, rawIndex?: string, cardId?: strin
     delete output[id]
   }
   render()
+  const nextSelection = selectedCards.get(id)
+  if (action === 'place-card' && nextSelection?.kind === 'slot') {
+    const firstCard = root.querySelector<HTMLElement>(`[data-action="pick-card"][data-id="${CSS.escape(id)}"]`)
+    if (firstCard) {
+      firstCard.focus()
+      return
+    }
+  }
   if (focusIndex >= 0) {
-    root.querySelector<HTMLElement>(`[data-action="place-card"][data-id="${CSS.escape(id)}"][data-index="${focusIndex}"]`)?.focus({ preventScroll: true })
+    const target = root.querySelector<HTMLElement>(`[data-action="place-card"][data-id="${CSS.escape(id)}"][data-index="${focusIndex}"]`)
+    target?.focus({ preventScroll: true })
+    if (next !== values || (slotFirst && action === 'pick-card' && nextSelection?.kind === 'card')) {
+      target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
   } else if (cardId) {
     root.querySelector<HTMLElement>(`[data-action="pick-card"][data-id="${CSS.escape(id)}"][data-card="${CSS.escape(cardId)}"]`)?.focus({ preventScroll: true })
   }

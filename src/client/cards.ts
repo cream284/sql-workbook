@@ -1,5 +1,9 @@
 import type { Answer, CardQuestion, Question } from './types'
 
+export type CardSelection =
+  | { kind: 'card'; cardId: string; slot?: number }
+  | { kind: 'slot'; index: number }
+
 export const isCardQuestion = (question: Question): question is CardQuestion => question.type === 'cards'
 
 export function placements(question: CardQuestion, answer?: Answer): (string | null)[] {
@@ -42,7 +46,9 @@ function renderTile(card: CardQuestion['cards'][number], escape: (value: unknown
 }
 
 interface CardBuilderOptions {
-  selected?: { cardId: string; slot?: number }
+  selected?: CardSelection
+  guidance?: CardQuestion['guidance']
+  slotFirst: boolean
   undoCount: number
   disabled: boolean
   escape: (value: unknown) => string
@@ -52,43 +58,55 @@ interface CardBuilderOptions {
 }
 
 export function renderCardBuilder(question: CardQuestion, answer: Answer, options: CardBuilderOptions) {
-  const { selected, disabled, escape, running } = options
+  const { selected, guidance, disabled, escape, running } = options
   const values = placements(question, answer)
   const populated = values.filter(id => id !== null).length
   const bank = new Map(question.cards.map(card => [card.id, card]))
-  const selectedLabel = selected ? bank.get(selected.cardId)?.label : undefined
+  const selectedLabel = selected?.kind === 'card' ? bank.get(selected.cardId)?.label : undefined
+  const targetIndex = selected?.kind === 'slot' ? selected.index : undefined
+  const targetLabel = targetIndex === undefined ? undefined : question.slots[targetIndex]?.label
   const id = escape(question.id)
   const sections = question.slots.map((slot, index) => {
     const cardId = values[index]
     const tile = cardId ? bank.get(cardId) : undefined
+    const clue = guidance?.slots[index]
+    const clueId = `slot-clue-${id}-${index}`
+    const targeted = targetIndex === index
+    const picked = selected?.kind === 'card' && selected.slot === index
     const section = slot.stage && slot.stage !== question.slots[index - 1]?.stage
       ? `<h4 class="card-stage">${escape(slot.stage)}</h4>` : ''
     return `${section}<div class="card-slot">
-      <button class="tile-slot ${tile ? 'filled' : 'empty'} ${selected?.slot === index ? 'picked' : ''}"
+      <button class="tile-slot ${tile ? 'filled' : 'empty'} ${picked ? 'picked' : ''} ${targeted ? 'targeted' : ''}"
         type="button" data-action="place-card" data-id="${id}" data-index="${index}"
-        aria-label="${escape(slot.label)} 슬롯 · ${tile ? escape(tile.label) : '비어 있음'}" ${disabled ? 'disabled' : ''}>
-        <span class="slot-text"><span class="slot-label">${escape(slot.label)}</span>${tile ? renderTile(tile, escape) : '<code>+ 카드 놓기</code>'}</span>
+        aria-pressed="${picked || targeted}" aria-label="${escape(slot.label)} 슬롯 · ${tile ? escape(tile.label) : '비어 있음'}"
+        ${clue ? `aria-describedby="${clueId}"` : ''} ${disabled ? 'disabled' : ''}>
+        <span class="slot-text"><span class="slot-label">${escape(slot.label)}</span>
+          ${clue ? `<span id="${clueId}" class="slot-clue">${escape(clue)}</span>` : ''}
+          ${tile ? renderTile(tile, escape) : `<code>${targeted ? '카드 고르기' : '+ 카드 놓기'}</code>`}</span>
       </button>
       ${tile ? `<button class="tile-remove" type="button" data-action="remove-card" data-id="${id}" data-index="${index}"
         aria-label="${escape(slot.label)} 슬롯의 카드 빼기" ${disabled ? 'disabled' : ''}>×</button>` : ''}
     </div>`
   }).join('')
+  const slotPanel = `<div class="tile-area"><h3>쿼리 구성</h3><div class="tile-slots">${sections}</div></div>`
+  const bankPanel = `<div class="tile-bank"><h3>카드 모음</h3>
+    ${targetLabel ? `<p class="tile-target">놓을 슬롯 · ${escape(targetLabel)}</p>` : ''}
+    <div class="tiles">
+    ${question.cards.map(card => {
+      if (card.retired || values.includes(card.id)) return ''
+      return `<button class="sql-tile" type="button" data-action="pick-card" data-id="${id}" data-card="${escape(card.id)}"
+        aria-pressed="${selected?.kind === 'card' && selected.slot === undefined && selected.cardId === card.id}" ${disabled ? 'disabled' : ''}>${renderTile(card, escape)}</button>`
+    }).join('') || '<p>모든 카드를 배치했습니다.</p>'}
+  </div></div>`
   return `<section class="card-builder" aria-label="SQL 카드 조립">
     <div class="card-builder-head"><strong>${modeTitle[question.mode ?? 'assemble']}</strong><span>${populated} / ${values.length} 슬롯</span></div>
-    <p class="card-builder-help">카드를 고른 뒤 놓을 슬롯을 누르세요. 배치한 카드를 고르고 다른 슬롯을 누르면 이동하거나 자리를 바꿉니다.</p>
-    <div class="card-builder-grid">
-      <div class="tile-bank"><h3>카드 모음</h3><div class="tiles">
-        ${question.cards.map(card => {
-          const used = values.includes(card.id)
-          if (used) return ''
-          return `<button class="sql-tile" type="button" data-action="pick-card" data-id="${id}" data-card="${escape(card.id)}"
-            aria-pressed="${selected?.slot === undefined && selected?.cardId === card.id}" ${disabled ? 'disabled' : ''}>${renderTile(card, escape)}</button>`
-        }).join('') || '<p>모든 카드를 배치했습니다.</p>'}
-      </div></div>
-      <div class="tile-area"><h3>쿼리 구성</h3><div class="tile-slots">${sections}</div></div>
+    ${guidance?.opening ? `<p class="card-guidance">${escape(guidance.opening)}</p>` : ''}
+    <p class="card-builder-help">${guidance ? '슬롯을 누른 뒤 그 역할에 맞는 카드를 골라 보세요.' : options.slotFirst ? '카드와 슬롯을 하나씩 고르세요. 배치한 카드를 누르면 옮기거나 교체할 수 있어요.' : '카드를 고른 뒤 놓을 슬롯을 누르세요. 배치한 카드를 고르고 다른 슬롯을 누르면 이동하거나 자리를 바꿉니다.'}</p>
+    <div class="card-builder-grid${guidance ? ' guided' : ''}">
+      ${guidance ? slotPanel + bankPanel : bankPanel + slotPanel}
     </div>
     <div class="card-builder-controls">
-      <p class="tile-status" role="status">${selectedLabel ? `선택한 카드 · ${escape(selectedLabel)}` : '선택한 카드가 없습니다.'}</p>
+      <p class="tile-status" role="status">${targetLabel ? `놓을 슬롯 · ${escape(targetLabel)}` : selectedLabel ? `선택한 카드 · ${escape(selectedLabel)}` : '선택한 카드가 없습니다.'}</p>
       ${selected ? `<button class="text-button small" type="button" data-action="clear-card" data-id="${id}">선택 취소</button>` : ''}
       <button class="button secondary small" type="button" data-action="undo-card" data-id="${id}"
         ${!options.undoCount || disabled ? 'disabled' : ''}>되돌리기</button>

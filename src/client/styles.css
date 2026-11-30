@@ -189,8 +189,11 @@ p { line-height: 1.65; }
 .card-builder-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; background: var(--leaf); color: var(--green); padding: 12px 14px; }
 .card-builder-head strong { font-size: 14px; }
 .card-builder-head > span { white-space: nowrap; font: 700 11px var(--mono); }
+.card-guidance { margin: 11px 14px 0; padding: 8px 10px; border-left: 3px solid #6b8f72; border-radius: 0 5px 5px 0; background: #edf3e8; color: var(--green); font-size: 13px; }
 .card-builder-help { padding: 12px 14px 0; color: var(--muted); font-size: 13px; }
+.card-guidance + .card-builder-help { padding-top: 6px; }
 .card-builder-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: start; gap: 12px; padding: 12px 14px 6px; }
+.card-builder-grid.guided { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
 .tile-bank, .tile-area { min-width: 0; }
 .tile-bank h3, .tile-area h3 { margin: 0 0 8px; color: var(--green); font-size: 13px; }
 .tiles { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
@@ -207,8 +210,11 @@ p { line-height: 1.65; }
 .tile-slot:hover { background: #edf4e8; border-color: #5d8367; }
 .tile-slot.filled { border-style: solid; background: #e9f1e4; }
 .tile-slot.picked { border-color: #476e52; box-shadow: inset 0 0 0 1px #476e52; }
+.tile-slot.targeted { border-color: var(--green); border-style: solid; background: #e8f0e3; box-shadow: inset 0 0 0 1px var(--green); }
 .slot-text { display: grid; gap: 3px; min-width: 0; }
 .slot-text .slot-label { color: var(--muted); font-size: 11px; font-weight: 700; }
+.tile-target { color: var(--green); font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+.slot-text .slot-clue { color: var(--ink); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .slot-text > code { color: var(--green); font: 700 12px/1.35 var(--mono), var(--sans); overflow-wrap: anywhere; }
 .tile-slot.empty .slot-text > code { font-family: var(--sans); font-weight: 600; }
 .tile-remove { flex: 0 0 40px; min-height: 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--green); font-size: 23px; line-height: 1; }
@@ -298,7 +304,7 @@ p { line-height: 1.65; }
   #save-status { max-width: 7ch; font-size: 10px; }
   .stage-track { gap: 4px; }
   .stage-track button { align-items: flex-start; justify-content: center; flex-direction: column; padding: 6px; font-size: 10px; }
-  .card-builder-grid { grid-template-columns: minmax(0, 1fr); }
+  .card-builder-grid, .card-builder-grid.guided { grid-template-columns: minmax(0, 1fr); }
   .sql-tile, .tile-remove { min-height: 44px; }
   .tile-remove { flex-basis: 44px; }
   .concept-steps { grid-auto-flow: row; gap: 19px; }

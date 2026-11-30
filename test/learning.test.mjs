@@ -98,3 +98,18 @@ test("card grading accepts equivalent results but requires a complete unique pla
   assert.equal(gradeQuestion(cardQuestion, { cards: ["selected", "alternate"], evidence: [[[2]], [[3]]] }, expected).correct, false);
   assert.equal(gradeQuestion(cardQuestion, { cards: ["selected", null], evidence: expected }, expected).correct, false);
 });
+
+test("card grading enforces a requested result column name even when row values match", () => {
+  const question = {
+    ...cardQuestion,
+    cards: [
+      { id: "expected", sql: "order_status" },
+      { id: "different", sql: "status" },
+    ],
+    slots: [{ prefix: "SELECT status AS ", suffix: " FROM orders", requiredSql: "order_status" }],
+    sql: "SELECT status AS order_status FROM orders",
+  };
+  const evidence = [[["paid"], ["pending"]]];
+  assert.equal(gradeQuestion(question, { cards: ["expected"], evidence }, evidence).correct, true);
+  assert.equal(gradeQuestion(question, { cards: ["different"], evidence }, evidence).correct, false);
+});

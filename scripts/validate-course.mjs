@@ -26,6 +26,12 @@ function validateCards(question, label) {
   assert(Array.isArray(question.solutionCards), `${label} needs a reference placement`);
   assert(Array.isArray(question.hints) && question.hints.length > 0, `${label} needs a hint`);
   for (const hint of question.hints) nonempty(hint, `${label} hint`);
+  if (question.guidance !== undefined) {
+    nonempty(question.guidance?.opening, `${label} guidance opening`);
+    assert(Array.isArray(question.guidance.slots) && question.guidance.slots.length === question.slots.length,
+      `${label} guidance must cover every slot`);
+    for (const line of question.guidance.slots) nonempty(line, `${label} slot guidance`);
+  }
   if (question.reference !== undefined) {
     assert(Array.isArray(question.reference), `${label} reference must be an array`);
     for (const line of question.reference) nonempty(line, `${label} reference`);
@@ -39,12 +45,15 @@ function validateCards(question, label) {
     nonempty(card.label, `${label} card label`);
     assert(/\p{Script=Hangul}/u.test(card.label), `${label} card label needs Korean text`);
     nonempty(card.sql, `${label} card SQL`);
+    if (card.retired !== undefined) assert.equal(typeof card.retired, "boolean", `${label} invalid retired flag`);
+    assert(!(card.retired && question.solutionCards.includes(card.id)), `${label} solution uses a retired card`);
   }
   const initialCards = new Set();
   const stages = new Set();
   let wrongInitial = false;
   for (const [index, slot] of question.slots.entries()) {
     nonempty(slot?.label, `${label} slot label`);
+    if (slot.requiredSql !== undefined) nonempty(slot.requiredSql, `${label} required SQL Fragment`);
     for (const part of ["prefix", "suffix"]) {
       if (slot[part] !== undefined) assert.equal(typeof slot[part], "string", `${label} invalid slot ${part}`);
     }

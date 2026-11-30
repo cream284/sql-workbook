@@ -305,8 +305,9 @@ function responseQuestion(question: Question, showHints: boolean) {
     ordered: question.ordered,
     check: question.check,
     mode: question.mode,
-    cards: question.cards?.map(({ id, sql, label }) => ({ id, sql, label })),
+    cards: question.cards?.map(({ id, sql, label, retired }) => ({ id, sql, label, retired })),
     slots: question.slots?.map(({ label, prefix, suffix, initial, stage }) => ({ label, prefix, suffix, initial, stage })),
+    guidance: showHints ? question.guidance : undefined,
     hints: showHints ? question.hints : undefined,
     reference: question.reference,
   };
