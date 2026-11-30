@@ -44,9 +44,11 @@ let schemaOpen = false
 let schema: SqlResult | undefined
 let schemaRequest: Promise<SqlResult> | undefined
 let schemaVersion: string | undefined
+let practiceQuestionIndex = 0
 const selectedCards = new Map<string, CardSelection>()
 const undoCards = new Map<string, (string | null)[][]>()
 const shownHints = new Map<string, number>()
+const shownWalkthroughSteps = new Map<string, number>()
 const openReferences = new Set<string>()
 const schemaRunner = new SqlRunner()
 
@@ -247,11 +249,12 @@ function questionSupport(question: Question) {
   </div>`
 }
 
-function questionContent(question: Question, showFeedback: boolean) {
+function questionContent(question: Question, showFeedback: boolean, practice = false) {
   const answer = active?.data.answers[question.id] ?? {}
   const builder = isCardQuestion(question) ? renderCardBuilder(question, answer, {
     selected: selectedCards.get(question.id),
     guidance: showFeedback ? question.guidance : undefined,
+    walkthroughCount: practice ? (shownWalkthroughSteps.get(question.id) ?? 0) : undefined,
     slotFirst: showFeedback,
     undoCount: undoCards.get(question.id)?.length ?? 0,
     disabled: !canAnswer(),
@@ -336,10 +339,23 @@ function lessonConcept(activity: Activity) {
   </section>`
 }
 
+function lessonPracticeQuestions(activity: Activity) {
+  const cards = activity.questions.filter(isCardQuestion)
+  if (cards.length) return cards
+  const legacySql = activity.questions.find(question => question.type === 'sql')
+  return legacySql ? [legacySql] : []
+}
+
 function lessonPractice(activity: Activity) {
-  const practiceQuestion = activity.questions.find(isCardQuestion) ?? activity.questions.find(question => question.type === 'sql')
+  const questions = lessonPracticeQuestions(activity)
+  const practiceQuestion = questions[practiceQuestionIndex]
   return `<section class="activity-card stage-content"><h2>SQL 실습</h2>
-    ${practiceQuestion ? questionContent(practiceQuestion, true) : `<p>${escapeHtml(activity.summary)}</p>`}
+    ${questions.length > 1 ? `<div class="practice-questions" role="group" aria-label="실습 문제">
+      ${questions.map((question, index) => `<button class="button secondary small" type="button"
+        data-action="practice-question" data-index="${index}" aria-pressed="${index === practiceQuestionIndex}"
+        ${!canAnswer() ? 'disabled' : ''}>실습 ${index + 1}${active && done(question, active.data.answers) ? ' · 작성 완료' : ''}</button>`).join('')}
+    </div>` : ''}
+    ${practiceQuestion ? questionContent(practiceQuestion, true, active?.data.stage === 'practice') : `<p>${escapeHtml(activity.summary)}</p>`}
     <div class="activity-actions"><button class="button secondary" type="button" data-action="stage" data-stage="concept">이전</button><button class="button primary" type="button" data-action="stage" data-stage="quiz">확인 퀴즈 <span aria-hidden="true">→</span></button></div>
   </section>`
 }
@@ -455,9 +471,11 @@ async function navigate() {
   busy = false
   confirmSubmit = false
   schemaOpen = false
+  practiceQuestionIndex = 0
   selectedCards.clear()
   undoCards.clear()
   shownHints.clear()
+  shownWalkthroughSteps.clear()
   openReferences.clear()
   if (!bootstrap) return
   const route = currentRoute()
@@ -581,6 +599,21 @@ function updateAnswer(id: string, answer: Answer) {
 function getQuestion(id: string) {
   return active?.activity.questions.find(question => question.id === id) ??
     (active?.activity.challenge?.id === id ? active.activity.challenge : undefined)
+}
+
+function revealWalkthrough(id: string) {
+  const session = active
+  if (!session || !canAnswer() || session.activity.kind !== 'lesson' || session.data.stage !== 'practice') return
+  const question = lessonPracticeQuestions(session.activity)[practiceQuestionIndex]
+  const revealed = shownWalkthroughSteps.get(id) ?? 0
+  if (question?.id !== id || !isCardQuestion(question) || !question.walkthrough?.steps[revealed]) return
+  const answer = session.data.answers[id]
+  shownWalkthroughSteps.set(id, revealed + 1)
+  updateAnswer(id, { cards: placements(question, answer), revealed: true })
+  render()
+  const hint = document.getElementById('walkthrough-hint-' + id)
+  hint?.focus({ preventScroll: true })
+  hint?.scrollIntoView({ block: 'nearest' })
 }
 
 function editCards(action: string, id: string, rawIndex?: string, cardId?: string) {
@@ -857,6 +890,19 @@ root.addEventListener('click', event => {
     render()
   }
   if (action === 'cancel-sql') sqlRunner.cancel()
+  if (action === 'practice-question' && canAnswer() && active?.data.stage === 'practice') {
+    const selected = Number(index)
+    if (lessonPracticeQuestions(active.activity)[selected]) {
+      practiceQuestionIndex = selected
+      message = ''
+      render()
+      root.querySelector<HTMLElement>(`[data-action="practice-question"][data-index="${selected}"]`)?.focus({ preventScroll: true })
+    }
+  }
+  if (action === 'walkthrough-next' && id) revealWalkthrough(id)
+  if (action === 'walkthrough-slot' && id && index !== undefined) {
+    root.querySelector<HTMLElement>(`[data-action="place-card"][data-id="${CSS.escape(id)}"][data-index="${CSS.escape(index)}"]`)?.focus()
+  }
   if (id && action && ['pick-card', 'place-card', 'remove-card', 'undo-card', 'clear-card'].includes(action)) {
     message = ''
     editCards(action, id, index, card)

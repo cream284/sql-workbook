@@ -309,7 +309,7 @@ function revisionOf(body: Record<string, unknown>, version: string): number {
   return body.revision;
 }
 
-function responseQuestion(question: Question, showHints: boolean) {
+function responseQuestion(question: Question, showHints: boolean, showWalkthrough = false) {
   return {
     id: question.id,
     concept: question.concept,
@@ -322,6 +322,7 @@ function responseQuestion(question: Question, showHints: boolean) {
     cards: question.cards?.map(({ id, sql, label, retired }) => ({ id, sql, label, retired })),
     slots: question.slots?.map(({ label, prefix, suffix, initial, stage }) => ({ label, prefix, suffix, initial, stage })),
     guidance: showHints ? question.guidance : undefined,
+    walkthrough: showWalkthrough ? question.walkthrough : undefined,
     hints: showHints ? question.hints : undefined,
     reference: question.reference,
   };
@@ -475,7 +476,7 @@ async function getActivityResponse(db: D1Database, user: Identity, course: Cours
     explanation: lesson.explanation,
     example: lesson.example,
     visual: kind === 'lesson' ? visual : undefined,
-    questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam')),
+    questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam', kind === 'lesson')),
     challenge: lesson.challenge ? responseQuestion(lesson.challenge, kind !== 'exam') : undefined,
     draft: draft ? { answers: {}, ...JSON.parse(draft.draft), revision: draft.revision } : null,
     submission: kind === 'review' ? undefined : await fetchPrior(db, user, course.version, lesson.id),

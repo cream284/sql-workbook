@@ -196,6 +196,21 @@ p { line-height: 1.65; }
 .card-guidance-example .concept-step { gap: 4px; padding: 7px 9px; }
 .card-guidance-example .concept-step:nth-child(2) { background: #edf3e8; }
 .card-guidance-example .concept-step-note { color: var(--ink); }
+.card-walkthrough { display: grid; justify-items: start; gap: 8px; margin: 12px 14px 0; padding: 12px; border: 1px solid #aec6aa; border-radius: 9px; background: #edf3e8; }
+.walkthrough-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; }
+.walkthrough-heading h3 { margin: 0; color: var(--green); font-size: 15px; }
+.walkthrough-heading span { white-space: nowrap; color: var(--muted); font: 700 11px var(--mono), var(--sans); }
+.walkthrough-prompt, .walkthrough-reveal p { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.walkthrough-reveal { display: grid; gap: 4px; justify-items: start; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #d4e1d1; border-radius: 7px; background: var(--card); }
+.walkthrough-reveal code { border-radius: 4px; padding: 2px 4px; color: var(--green); background: var(--leaf); white-space: pre-wrap; font-family: var(--mono); }
+.walkthrough-reveal button { margin-top: 3px; }
+.walkthrough-previous { width: 100%; padding: 4px 0; color: var(--green); font-size: 13px; }
+.walkthrough-previous summary { cursor: pointer; font-weight: 700; }
+.walkthrough-previous ol { margin: 5px 0 0; padding-left: 20px; color: var(--ink); }
+.walkthrough-previous li { overflow-wrap: anywhere; }
+.walkthrough-previous li + li { margin-top: 4px; }
+.practice-questions { display: flex; flex-wrap: wrap; gap: 7px; }
+.practice-questions [aria-pressed=true] { border-color: #8ca187; background: var(--leaf); }
 .card-builder-help { padding: 12px 14px 0; color: var(--muted); font-size: 13px; }
 .card-guidance + .card-builder-help { padding-top: 6px; }
 .card-builder-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: start; gap: 12px; padding: 12px 14px 6px; }

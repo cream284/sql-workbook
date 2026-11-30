@@ -41,6 +41,7 @@ export interface Question {
     slots: string[];
     example?: { before: string; action: string; after: string };
   };
+  walkthrough?: { prompt: string; steps: { slot: number; cardId: string; reason: string }[] };
   hints?: string[];
   reference?: string[];
   explanation: string;

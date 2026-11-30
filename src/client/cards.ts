@@ -64,6 +64,7 @@ function renderGuidanceExample(
 interface CardBuilderOptions {
   selected?: CardSelection
   guidance?: CardQuestion['guidance']
+  walkthroughCount?: number
   slotFirst: boolean
   undoCount: number
   disabled: boolean
@@ -71,6 +72,39 @@ interface CardBuilderOptions {
   schema: string
   output: string
   running: boolean
+}
+
+function renderWalkthrough(question: CardQuestion, options: CardBuilderOptions) {
+  const { walkthroughCount, escape, disabled } = options
+  const walkthrough = question.walkthrough
+  if (walkthroughCount === undefined || !walkthrough?.steps.length) return ''
+  const total = walkthrough.steps.length
+  const revealed = Math.min(walkthroughCount, total)
+  const step = walkthrough.steps[revealed - 1]
+  const slot = step && question.slots[step.slot]
+  const card = step && question.cards.find(item => item.id === step.cardId)
+  const id = escape(question.id)
+  const prompt = walkthrough.prompt || options.guidance?.opening
+  const previousHints = walkthrough.steps.slice(0, Math.max(0, revealed - 1)).map(previous => {
+    const previousSlot = question.slots[previous.slot]
+    const previousCard = question.cards.find(item => item.id === previous.cardId)
+    if (!previousSlot || !previousCard) return ''
+    return `<li><strong>${escape(previousSlot.label)}</strong> · <code>${escape(previousCard.sql)}</code>
+      <p>${escape(previous.reason)}</p></li>`
+  }).join('')
+  return `<section class="card-walkthrough" aria-labelledby="walkthrough-${id}">
+    <div class="walkthrough-heading"><h3 id="walkthrough-${id}">한 칸씩 풀어보기</h3><span>${revealed} / ${total} 힌트</span></div>
+    ${prompt ? `<p class="walkthrough-prompt">${escape(prompt)}</p>` : ''}
+    ${step && slot && card ? `<div class="walkthrough-reveal" id="walkthrough-hint-${id}" tabindex="-1">
+      <p><strong>${escape(slot.label)}</strong> 슬롯에 <code>${escape(card.sql)}</code> 카드를 놓아 보세요.</p>
+      <p>${escape(step.reason)}</p>
+      <button class="button secondary small" type="button" data-action="walkthrough-slot"
+        data-id="${id}" data-index="${step.slot}" ${disabled ? 'disabled' : ''}>이 슬롯으로 이동</button>
+    </div>` : ''}
+    ${previousHints ? `<details class="walkthrough-previous"><summary>이전 힌트 ${revealed - 1}개</summary><ol>${previousHints}</ol></details>` : ''}
+    ${revealed < total ? `<button class="button primary small" type="button" data-action="walkthrough-next"
+      data-id="${id}" ${disabled ? 'disabled' : ''}>${revealed ? '다음 칸 힌트 보기' : '첫 칸 힌트 보기'}</button>` : ''}
+  </section>`
 }
 
 export function renderCardBuilder(question: CardQuestion, answer: Answer, options: CardBuilderOptions) {
@@ -118,6 +152,7 @@ export function renderCardBuilder(question: CardQuestion, answer: Answer, option
     <div class="card-builder-head"><strong>${modeTitle[question.mode ?? 'assemble']}</strong><span>${populated} / ${values.length} 슬롯</span></div>
     ${guidance?.opening ? `<p class="card-guidance">${escape(guidance.opening)}</p>` : ''}
     ${guidance?.example ? renderGuidanceExample(guidance.example, escape) : ''}
+    ${renderWalkthrough(question, options)}
     <p class="card-builder-help">${guidance ? '슬롯을 누른 뒤 그 역할에 맞는 카드를 골라 보세요.' : options.slotFirst ? '카드와 슬롯을 하나씩 고르세요. 배치한 카드를 누르면 옮기거나 교체할 수 있어요.' : '카드를 고른 뒤 놓을 슬롯을 누르세요. 배치한 카드를 고르고 다른 슬롯을 누르면 이동하거나 자리를 바꿉니다.'}</p>
     <div class="card-builder-grid${guidance ? ' guided' : ''}">
       ${guidance ? slotPanel + bankPanel : bankPanel + slotPanel}

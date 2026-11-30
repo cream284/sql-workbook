@@ -76,6 +76,19 @@ function validateCards(question, label) {
   if (question.mode === "multi") {
     assert(stages.size >= 2 && question.slots.every(slot => slot.stage), `${label} needs at least two named stages`);
   }
+  if (question.walkthrough !== undefined) {
+    nonempty(question.walkthrough?.prompt, `${label} walkthrough prompt`);
+    const { steps } = question.walkthrough;
+    assert(Array.isArray(steps) && steps.length === question.slots.length, `${label} walkthrough must cover each slot`);
+    const coveredSlots = new Set();
+    for (const step of steps) {
+      assert(Number.isInteger(step?.slot) && step.slot >= 0 && step.slot < question.slots.length && !coveredSlots.has(step.slot),
+        `${label} walkthrough contains an invalid or repeated slot`);
+      coveredSlots.add(step.slot);
+      assert.equal(step.cardId, question.solutionCards[step.slot], `${label} walkthrough card must match its slot`);
+      nonempty(step.reason, `${label} walkthrough step reason`);
+    }
+  }
   nonempty(assembleCards(question, question.solutionCards), `${label} assembled solution`);
 }
 
