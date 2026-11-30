@@ -3,13 +3,14 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import initSqlJs from "sql.js";
+import { assembleCards, matchesSqlEvidence } from "../src/server/learning.ts";
 
 const coursePath = resolve(process.argv[2] ?? ".private/course.json");
 const expectedPath = resolve(dirname(coursePath), "expected.json");
 const course = JSON.parse(await readFile(coursePath, "utf8"));
 const exams = new Map([
-  [15, { minutes: 30, questions: 12, sql: 6 }],
-  [30, { minutes: 40, questions: 16, sql: 8 }],
+  [15, { minutes: 30, questions: 12, sql: 6, cards: { choice: 4, assemble: 6, repair: 2, multi: 0 } }],
+  [30, { minutes: 40, questions: 16, sql: 8, cards: { choice: 4, assemble: 8, repair: 0, multi: 4 } }],
 ]);
 const synthesis = new Set([5, 10, 14, 20, 27, 28, 29]);
 const chapterEnds = [5, 10, 15, 20, 26, 30];
@@ -18,7 +19,53 @@ function nonempty(value, name) {
   assert(typeof value === "string" && value.trim(), `${name} is required`);
 }
 
-function register(questions, question, source) {
+function validateCards(question, label) {
+  assert(["assemble", "repair", "multi"].includes(question.mode), `${label} has an invalid card mode`);
+  assert(Array.isArray(question.slots) && question.slots.length > 0, `${label} needs card slots`);
+  assert(Array.isArray(question.cards) && question.cards.length >= question.slots.length, `${label} needs enough cards`);
+  assert(Array.isArray(question.solutionCards), `${label} needs a reference placement`);
+  assert(Array.isArray(question.hints) && question.hints.length > 0, `${label} needs a hint`);
+  for (const hint of question.hints) nonempty(hint, `${label} hint`);
+  if (question.reference !== undefined) {
+    assert(Array.isArray(question.reference), `${label} reference must be an array`);
+    for (const line of question.reference) nonempty(line, `${label} reference`);
+  }
+
+  const cardIds = new Set();
+  for (const card of question.cards) {
+    nonempty(card?.id, `${label} card ID`);
+    assert(!cardIds.has(card.id), `${label} has duplicate card IDs`);
+    cardIds.add(card.id);
+    nonempty(card.label, `${label} card label`);
+    assert(/\p{Script=Hangul}/u.test(card.label), `${label} card label needs Korean text`);
+    nonempty(card.sql, `${label} card SQL`);
+  }
+  const initialCards = new Set();
+  const stages = new Set();
+  let wrongInitial = false;
+  for (const [index, slot] of question.slots.entries()) {
+    nonempty(slot?.label, `${label} slot label`);
+    for (const part of ["prefix", "suffix"]) {
+      if (slot[part] !== undefined) assert.equal(typeof slot[part], "string", `${label} invalid slot ${part}`);
+    }
+    if (slot.initial !== undefined) {
+      assert(cardIds.has(slot.initial) && !initialCards.has(slot.initial), `${label} has an invalid starting card`);
+      initialCards.add(slot.initial);
+      wrongInitial ||= slot.initial !== question.solutionCards[index];
+    }
+    if (slot.stage !== undefined) {
+      nonempty(slot.stage, `${label} stage label`);
+      stages.add(slot.stage);
+    }
+  }
+  if (question.mode === "repair") assert(wrongInitial, `${label} needs a wrongly placed starting card`);
+  if (question.mode === "multi") {
+    assert(stages.size >= 2 && question.slots.every(slot => slot.stage), `${label} needs at least two named stages`);
+  }
+  nonempty(assembleCards(question, question.solutionCards), `${label} assembled solution`);
+}
+
+function register(questions, question, source, { useCards, optional = false }) {
   assert(question && typeof question === "object", `${source} has an invalid question`);
   const label = `${source}, question ${question.id ?? "(without id)"}`;
   nonempty(question.id, `${label} id`);
@@ -35,11 +82,18 @@ function register(questions, question, source) {
     for (const option of question.options) nonempty(option, `${label} option`);
     assert.equal(new Set(question.options.map(option => option.trim())).size, question.options.length, `${label} has duplicate choices`);
     assert(Number.isInteger(question.answer) && question.answer >= 0 && question.answer < question.options.length, `${label} has an invalid correct choice`);
-  } else {
-    assert.equal(question.type, "sql", `${label} has an unknown question type`);
+  } else if (question.type === "cards" || question.type === "sql") {
+    if (question.type === "cards") {
+      assert(useCards, `${label} introduces cards into a legacy version`);
+      validateCards(question, label);
+    } else {
+      assert(!useCards || optional, `${label} requires free-text SQL`);
+    }
     nonempty(question.sql, `${label} solution`);
     if (question.check !== undefined) nonempty(question.check, `${label} state check`);
     if (question.ordered !== undefined) assert.equal(typeof question.ordered, "boolean", `${label} ordered flag`);
+  } else {
+    assert.fail(`${label} has an unknown question type`);
   }
   questions.set(question.id, question);
 }
@@ -50,6 +104,7 @@ function collectQuestions(course) {
   const reviewVariants = new Map();
 
   nonempty(course.version, "Course version");
+  const useCards = course.version !== "1";
   nonempty(course.seed, "Primary SQL seed");
   assert(Array.isArray(course.fixtures) && course.fixtures.length >= 2, "At least two grading fixtures are required");
   assert.equal(course.fixtures[0], course.seed, "First fixture must equal the practice seed");
@@ -72,18 +127,29 @@ function collectQuestions(course) {
     assert(Array.isArray(lesson.explanation), `${label} explanation must be an array`);
     for (const paragraph of lesson.explanation) nonempty(paragraph, `${label} explanation paragraph`);
     assert(Array.isArray(lesson.questions), `${label} questions must be an array`);
-    for (const question of lesson.questions) register(questions, question, label);
-    if (lesson.challenge) register(questions, lesson.challenge, `${label} challenge`);
-    const sqlCount = lesson.questions.filter(question => question.type === "sql").length;
+    for (const question of lesson.questions) register(questions, question, label, { useCards });
+    if (lesson.challenge) register(questions, lesson.challenge, `${label} challenge`, { useCards, optional: true });
+    const queryFormat = useCards ? "cards" : "sql";
+    const queryCount = lesson.questions.filter(question => question.type === queryFormat).length;
     if (exam) {
       assert.equal(lesson.questions.length, exam.questions, `${label} has an unexpected exam item count`);
-      assert(sqlCount >= exam.sql, `${label} has too few SQL problems`);
-      assert(lesson.questions.some(question => question.type === "choice"), `${label} needs a reasoning question`);
+      if (useCards) {
+        for (const [type, count] of Object.entries(exam.cards)) {
+          const actual = lesson.questions.filter(question =>
+            type === "choice" ? question.type === "choice" : question.type === "cards" && question.mode === type,
+          ).length;
+          assert.equal(actual, count, `${label} has an unexpected ${type} item count`);
+        }
+      } else {
+        assert(queryCount >= exam.sql, `${label} has too few SQL problems`);
+        assert(lesson.questions.some(question => question.type === "choice"), `${label} needs a reasoning question`);
+      }
       continue;
     }
     assert(lesson.explanation.length > 0, `${label} needs an explanation`);
     nonempty(lesson.example, `${label} SQL example`);
-    assert(sqlCount > 0 && lesson.questions.some(question => question.type === "choice"), `${label} needs both a practice query and a reasoning question`);
+    assert(queryCount > 0 && lesson.questions.some(question => question.type === "choice"),
+      `${label} needs both a practice query and a reasoning question`);
     for (const question of lesson.questions) {
       for (const concept of [question.concept, ...(question.covers ?? [])]) {
         if (!requiredConcepts.has(concept)) requiredConcepts.set(concept, day);
@@ -93,7 +159,7 @@ function collectQuestions(course) {
 
   assert.equal(courseMinutes, 525, "The required course should run 525 minutes");
   for (const question of course.reviews) {
-    register(questions, question, "Review");
+    register(questions, question, "Review", { useCards });
     const prompts = reviewVariants.get(question.concept) ?? new Set();
     prompts.add(question.prompt.trim());
     reviewVariants.set(question.concept, prompts);
@@ -126,8 +192,8 @@ function withFixture(fixture, run) {
   }
 }
 
-function gradeRows(database, question) {
-  let rows = readLastResult(database, question.sql);
+function gradeRows(database, question, sql = question.sql) {
+  let rows = readLastResult(database, sql);
   if (question.check) rows = readLastResult(database, question.check);
   assert(rows, "produces no result set");
   for (const row of rows) {
@@ -179,10 +245,16 @@ function compile(course) {
   }
 
   for (const question of questions.values()) {
-    if (question.type !== "sql") continue;
+    if (question.type === "choice") continue;
     expected[question.id] = course.fixtures.map((fixture, index) => {
       try {
-        return withFixture(fixture, database => gradeRows(database, question));
+        const rows = withFixture(fixture, database => gradeRows(database, question));
+        if (question.type === "cards") {
+          const assembled = assembleCards(question, question.solutionCards);
+          const cardRows = withFixture(fixture, database => gradeRows(database, question, assembled));
+          assert(matchesSqlEvidence([cardRows], [rows], Boolean(question.ordered)), "assembled solution changes the result");
+        }
+        return rows;
       } catch (error) {
         throw new Error(`Question ${question.id}, fixture ${index + 1}: ${error.message}`);
       }

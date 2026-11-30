@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   addDays,
   advanceReviews,
+  assembleCards,
   dueConcepts,
   gradeQuestion,
   learningStreak,
@@ -62,4 +63,38 @@ test("SQL submission requires a query, and choice index zero is a valid answer",
   assert.equal(gradeQuestion(question, { sql: "SELECT 1", evidence }, evidence).correct, true);
   assert.equal(gradeQuestion(question, { sql: " ", evidence }, evidence).correct, false);
   assert.equal(gradeQuestion({ ...question, type: "choice", answer: 0 }, { choice: 0 }).correct, true);
+});
+
+const cardQuestion = {
+  id: "cards",
+  concept: "where",
+  explanation: "Example",
+  type: "cards",
+  mode: "multi",
+  cards: [
+    { id: "selected", sql: "id", label: "id" },
+    { id: "filter", sql: "status = 'paid'", label: "Paid" },
+    { id: "alternate", sql: "status IN ('paid')", label: "Paid via IN" },
+  ],
+  slots: [
+    { label: "Pick the column", prefix: "SELECT ", suffix: " FROM orders", stage: "Read" },
+    { label: "Pick the condition", prefix: "WHERE ", stage: "Filter" },
+  ],
+  sql: "SELECT id FROM orders WHERE status = 'paid'",
+  solutionCards: ["selected", "filter"],
+};
+
+test("card assembly includes slot scaffolding and rejects invalid placements", () => {
+  assert.equal(assembleCards(cardQuestion, ["selected", "filter"]), cardQuestion.sql);
+  assert.equal(assembleCards(cardQuestion, ["selected", null]), null);
+  assert.equal(assembleCards(cardQuestion, ["selected", "unknown"]), null);
+  assert.equal(assembleCards(cardQuestion, ["selected", "selected"]), null);
+  assert.equal(assembleCards(cardQuestion, ["filter"]), null);
+});
+
+test("card grading accepts equivalent results but requires a complete unique placement", () => {
+  const expected = [[[1], [2]], [[3]]];
+  assert.equal(gradeQuestion(cardQuestion, { cards: ["selected", "alternate"], evidence: expected }, expected).correct, true);
+  assert.equal(gradeQuestion(cardQuestion, { cards: ["selected", "alternate"], evidence: [[[2]], [[3]]] }, expected).correct, false);
+  assert.equal(gradeQuestion(cardQuestion, { cards: ["selected", null], evidence: expected }, expected).correct, false);
 });

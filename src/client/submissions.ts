@@ -13,12 +13,12 @@ const memory = new Map<string, SubmissionRequest>()
 const keyFor = (userId: string, activityId: string) =>
   `sql-workbook:submit:${encodeURIComponent(userId)}:${activityId}`
 
-export function submissionPending(userId: string, activityId: string, version: string) {
+export function submissionPending(userId: string, activityId: string, version?: string) {
   const key = keyFor(userId, activityId)
   try {
     const fromMemory = memory.get(key)
     const item = fromMemory ?? JSON.parse(localStorage.getItem(key) ?? 'null') as SubmissionRequest | null
-    return item?.version === version ? item : null
+    return item && (version === undefined || item.version === version) ? item : null
   } catch {
     return null
   }

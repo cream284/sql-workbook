@@ -69,6 +69,7 @@ interface Identity {
 }
 
 interface StoredState {
+  course_version: string;
   revision: number;
   completed: string;
   concepts: string;
@@ -76,6 +77,7 @@ interface StoredState {
 }
 
 interface State {
+  version: string;
   revision: number;
   completed: string[];
   concepts: Record<string, ConceptState>;
@@ -104,6 +106,7 @@ interface StoredSubmission {
 
 interface Submission {
   activityId: string;
+  version?: string;
   attemptId: string;
   submittedAt: string;
   score: number;
@@ -235,6 +238,20 @@ function parseAnswer(input: unknown, question: Question, keepEvidence: boolean):
     }
     return { choice: answer.choice, ...revealed };
   }
+  if (question.type === 'cards') {
+    const tiles = new Set(question.cards?.map(card => card.id));
+    if (!Array.isArray(answer.cards) || answer.cards.length !== question.slots?.length ||
+        !answer.cards.every(id => id === null || (typeof id === 'string' && tiles.has(id)))) {
+      throw new ApiError(400, '카드 배치 형식이 올바르지 않습니다.');
+    }
+    const placed = answer.cards.filter((id): id is string => id !== null);
+    if (new Set(placed).size !== placed.length) throw new ApiError(400, '같은 카드를 두 번 배치할 수 없습니다.');
+    return {
+      cards: answer.cards,
+      ...(keepEvidence && answer.evidence !== undefined ? { evidence: evidence(answer.evidence) } : {}),
+      ...revealed,
+    };
+  }
   if (typeof answer.sql !== 'string' || answer.sql.length > 8192) {
     throw new ApiError(400, 'SQL 답안 형식이 올바르지 않습니다.');
   }
@@ -267,7 +284,7 @@ function revisionOf(body: Record<string, unknown>, version: string): number {
   return body.revision;
 }
 
-function responseQuestion(question: Question) {
+function responseQuestion(question: Question, showHints: boolean) {
   return {
     id: question.id,
     concept: question.concept,
@@ -276,6 +293,11 @@ function responseQuestion(question: Question) {
     options: question.options,
     ordered: question.ordered,
     check: question.check,
+    mode: question.mode,
+    cards: question.cards?.map(({ id, sql, label }) => ({ id, sql, label })),
+    slots: question.slots?.map(({ label, prefix, suffix, initial, stage }) => ({ label, prefix, suffix, initial, stage })),
+    hints: showHints ? question.hints : undefined,
+    reference: question.reference,
   };
 }
 
@@ -311,30 +333,39 @@ function reviewLesson(questions: Question[]): Lesson {
   };
 }
 
-async function workbookFor(db: D1Database, user: Identity): Promise<Workbook> {
-  const version = await db.prepare(
-    `SELECT course_version FROM learner_state WHERE user_id = ?
-     UNION
-     SELECT course_version FROM drafts WHERE user_id = ?
-     LIMIT 1`,
-  ).bind(user.id, user.id).first<string>('course_version');
+async function workbookForActivity(db: D1Database, user: Identity, activityId: string): Promise<Workbook> {
+  let version = await db.prepare(
+    `SELECT course_version FROM drafts
+     WHERE user_id = ? AND activity_id = ? AND (active = 1 OR question_ids IS NOT NULL)
+     ORDER BY updated_at DESC LIMIT 1`,
+  ).bind(user.id, activityId).first<string>('course_version');
+  if (!version && activityId !== 'review') {
+    version = await db.prepare(
+      `SELECT course_version FROM submissions
+       WHERE user_id = ? AND activity_id = ?
+       ORDER BY submitted_at DESC LIMIT 1`,
+    ).bind(user.id, activityId).first<string>('course_version');
+  }
   if (!version) return active;
   const selected = versions.get(version);
   if (!selected) throw new ApiError(409, '이어서 공부하려면 운영자가 기존 과정 버전을 복원해야 합니다.');
   return selected;
 }
 
-async function fetchState(db: D1Database, user: Identity, version: string): Promise<State> {
+async function fetchState(db: D1Database, user: Identity): Promise<State> {
+  // Keep the existing progress row as the anchor as content versions change.
   const row = await db.prepare(
-    'SELECT revision, completed, concepts, active_days FROM learner_state WHERE user_id = ? AND course_version = ?',
-  ).bind(user.id, version).first<StoredState>();
+    `SELECT course_version, revision, completed, concepts, active_days
+     FROM learner_state WHERE user_id = ? ORDER BY revision DESC, course_version LIMIT 1`,
+  ).bind(user.id).first<StoredState>();
 
   return row ? {
+    version: row.course_version,
     revision: row.revision,
     completed: JSON.parse(row.completed),
     concepts: JSON.parse(row.concepts),
     activeDays: JSON.parse(row.active_days),
-  } : { revision: 0, completed: [], concepts: {}, activeDays: [] };
+  } : { version: active.course.version, revision: 0, completed: [], concepts: {}, activeDays: [] };
 }
 
 async function fetchDraft(db: D1Database, user: Identity, version: string, activityId: string): Promise<StoredDraft | null> {
@@ -387,8 +418,9 @@ function allQuestions(lesson: Lesson): Question[] {
 
 async function bootstrap(db: D1Database, user: Identity, course: Course, state: State, today: string) {
   const drafts = await db.prepare(
-    'SELECT activity_id AS id, updated_at AS updatedAt FROM drafts WHERE user_id = ? AND course_version = ? AND active = 1 ORDER BY updated_at DESC',
-  ).bind(user.id, course.version).all<{ id: string; updatedAt: string }>();
+    `SELECT activity_id AS id, updated_at AS updatedAt, course_version AS version
+     FROM drafts WHERE user_id = ? AND active = 1 ORDER BY updated_at DESC`,
+  ).bind(user.id).all<{ id: string; updatedAt: string; version: string }>();
   return json({
     user,
     version: course.version,
@@ -403,17 +435,20 @@ async function bootstrap(db: D1Database, user: Identity, course: Course, state: 
   });
 }
 
-async function getActivityResponse(db: D1Database, user: Identity, version: string, activity: Activity) {
+async function getActivityResponse(db: D1Database, user: Identity, course: Course, activity: Activity) {
   const { lesson, draft, kind } = activity;
   return json({
     ...publicLesson(lesson),
+    version: course.version,
+    seed: course.seed,
+    fixtures: course.fixtures,
     kind,
     explanation: lesson.explanation,
     example: lesson.example,
-    questions: lesson.questions.map(responseQuestion),
-    challenge: lesson.challenge ? responseQuestion(lesson.challenge) : undefined,
+    questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam')),
+    challenge: lesson.challenge ? responseQuestion(lesson.challenge, kind !== 'exam') : undefined,
     draft: draft ? { answers: {}, ...JSON.parse(draft.draft), revision: draft.revision } : null,
-    submission: kind === 'review' ? undefined : await fetchPrior(db, user, version, lesson.id),
+    submission: kind === 'review' ? undefined : await fetchPrior(db, user, course.version, lesson.id),
   });
 }
 
@@ -477,17 +512,19 @@ function stableAnswers(value: unknown): string {
 }
 
 async function submit(
-  db: D1Database, user: Identity, workbook: Workbook, state: State, body: Record<string, unknown>, now: Date,
+  db: D1Database, user: Identity, state: State, body: Record<string, unknown>, now: Date,
 ) {
-  const { course, expected } = workbook;
-  const revision = revisionOf(body, course.version);
-  const { activityId, attemptId } = body;
+  const { activityId, attemptId, version } = body;
   if (typeof activityId !== 'string' || typeof attemptId !== 'string' ||
       !/^[A-Za-z0-9_-]{8,128}$/.test(attemptId)) throw new ApiError(400, '제출 번호가 올바르지 않습니다.');
-  const requestHash = await digest(stableAnswers({ activityId, revision, answers: body.answers }));
-  const previous = await findSubmission(db, user, course.version, attemptId);
+  if (typeof version !== 'string' || !version || version.length > 128) throw new ApiError(400, '과정 버전이 올바르지 않습니다.');
+  const requestHash = await digest(stableAnswers({ activityId, revision: body.revision, answers: body.answers }));
+  const previous = await findSubmission(db, user, version, attemptId);
   if (previous) return idempotentResponse(previous, requestHash);
 
+  const workbook = await workbookForActivity(db, user, activityId);
+  const { course, expected } = workbook;
+  const revision = revisionOf(body, course.version);
   const { lesson, draft, kind } = await getActivity(db, user, workbook, state, activityId, now);
   if (revision !== (draft?.revision ?? 0)) throw new ApiError(409, conflict);
   if (kind === 'exam' && state.completed.includes(activityId)) throw new ApiError(409, '이미 제출한 시험입니다.');
@@ -507,10 +544,10 @@ async function submit(
   const completed = kind === 'review' || state.completed.includes(activityId)
     ? state.completed
     : [...state.completed, activityId];
-  const concepts = advanceReviews(state.concepts, gradedQuestions, qualifiedResults, today, kind === 'review');
+  const concepts = advanceReviews(state.concepts, lesson.questions, qualifiedResults.slice(0, total), today, kind === 'review');
   const activeDays = state.activeDays.includes(today) ? state.activeDays : [...state.activeDays, today];
   const result: Submission = {
-    activityId, attemptId, submittedAt, results, total, correctCount,
+    activityId, version, attemptId, submittedAt, results, total, correctCount,
     score: Math.round(100 * correctCount / total),
     completed: true,
     answers: parseAnswers(body.answers, questions, false),
@@ -525,19 +562,19 @@ async function submit(
 
   const writes = await db.batch([
     db.prepare('INSERT OR IGNORE INTO learner_state (user_id, course_version) VALUES (?, ?)')
-      .bind(user.id, course.version),
+      .bind(user.id, state.version),
     db.prepare(
       `INSERT OR IGNORE INTO submissions (user_id, course_version, attempt_id, activity_id, request_hash, commit_id, submitted_at, result)
        SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM learner_state AS state
        WHERE state.user_id = ? AND state.course_version = ? AND state.revision = ?
          AND COALESCE((SELECT revision FROM drafts WHERE user_id = ? AND course_version = ? AND activity_id = ?), 0) = ?`,
     ).bind(user.id, course.version, attemptId, activityId, requestHash, commit, submittedAt, serialized,
-      user.id, course.version, state.revision, user.id, course.version, activityId, revision),
+      user.id, state.version, state.revision, user.id, course.version, activityId, revision),
     db.prepare(
       `UPDATE learner_state SET revision = revision + 1, completed = ?, concepts = ?, active_days = ?
        WHERE user_id = ? AND course_version = ? AND ${committed}`,
     ).bind(JSON.stringify(completed), JSON.stringify(concepts), JSON.stringify(activeDays),
-      user.id, course.version, ...committedBind),
+      user.id, state.version, ...committedBind),
     db.prepare(
       `INSERT INTO drafts (user_id, course_version, activity_id, revision, updated_at)
        SELECT ?, ?, ?, 1, ? WHERE ${committed}
@@ -554,43 +591,45 @@ async function submit(
 async function api(request: Request, url: URL, env: Env, user: Identity) {
   const db = env.WORKBOOK_DB;
   const now = new Date();
-  const workbook = await workbookFor(db, user);
-  const { course, expected } = workbook;
-  const state = await fetchState(db, user, course.version);
+  const state = await fetchState(db, user);
   const { pathname } = url;
   const { method } = request;
 
-  if (method === 'GET' && pathname === '/api/bootstrap') return bootstrap(db, user, course, state, localDay(now));
+  if (method === 'GET' && pathname === '/api/bootstrap') return bootstrap(db, user, active.course, state, localDay(now));
   if (method === 'GET' && pathname === '/api/history') {
     const rows = await db.prepare(
-      'SELECT result FROM submissions WHERE user_id = ? AND course_version = ? ORDER BY submitted_at DESC LIMIT 100',
-    ).bind(user.id, course.version).all<{ result: string }>();
-    return json({ submissions: rows.results.map(row => JSON.parse(row.result)) });
+      'SELECT course_version, result FROM submissions WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 100',
+    ).bind(user.id).all<{ course_version: string; result: string }>();
+    return json({ submissions: rows.results.map(row => ({ version: row.course_version, ...JSON.parse(row.result) })) });
   }
   if (method === 'GET' && pathname === '/api/review') {
-    return getActivityResponse(db, user, course.version, await getActivity(db, user, workbook, state, 'review', now, true));
+    const workbook = await workbookForActivity(db, user, 'review');
+    return getActivityResponse(db, user, workbook.course, await getActivity(db, user, workbook, state, 'review', now, true));
   }
   const lessonMatch = /^\/api\/lessons\/(\d{1,2})$/.exec(pathname);
   if (method === 'GET' && lessonMatch) {
-    return getActivityResponse(db, user, course.version, await getActivity(db, user, workbook, state, lessonMatch[1], now));
+    const workbook = await workbookForActivity(db, user, lessonMatch[1]);
+    return getActivityResponse(db, user, workbook.course, await getActivity(db, user, workbook, state, lessonMatch[1], now));
   }
   const draftMatch = /^\/api\/drafts\/(\d{1,2}|review)$/.exec(pathname);
   if (method === 'PUT' && draftMatch) {
     const body = await requestBody(request, url);
+    const workbook = await workbookForActivity(db, user, draftMatch[1]);
     const activity = await getActivity(db, user, workbook, state, draftMatch[1], now);
-    return saveDraft(db, user, course.version, activity, body, now);
+    return saveDraft(db, user, workbook.course.version, activity, body, now);
   }
   const feedbackMatch = /^\/api\/feedback\/(\d{1,2}|review)$/.exec(pathname);
   if (method === 'POST' && feedbackMatch) {
+    const workbook = await workbookForActivity(db, user, feedbackMatch[1]);
     const activity = await getActivity(db, user, workbook, state, feedbackMatch[1], now);
     if (activity.kind === 'exam') throw new ApiError(403, '시험 해설은 제출 후 볼 수 있습니다.');
     const body = await requestBody(request, url);
     const question = allQuestions(activity.lesson).find(item => item.id === body.questionId);
     if (!question) throw new ApiError(404, '문제를 찾을 수 없습니다.');
-    return json(gradeQuestion(question, parseAnswer(body.answer, question, true), expected[question.id]));
+    return json(gradeQuestion(question, parseAnswer(body.answer, question, true), workbook.expected[question.id]));
   }
   if (method === 'POST' && pathname === '/api/submissions') {
-    return submit(db, user, workbook, state, await requestBody(request, url), now);
+    return submit(db, user, state, await requestBody(request, url), now);
   }
   throw new ApiError(404, '페이지를 찾을 수 없습니다.');
 }

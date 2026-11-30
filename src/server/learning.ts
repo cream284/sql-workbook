@@ -1,18 +1,41 @@
 export type SqlValue = string | number | null;
 export type SqlEvidence = SqlValue[][][];
 
-export type Answer = ({ choice: number } | { sql: string; evidence?: SqlEvidence }) & { revealed?: true };
+export type Answer = (
+  { choice: number } |
+  { sql: string; evidence?: SqlEvidence } |
+  { cards: (string | null)[]; evidence?: SqlEvidence }
+) & { revealed?: true };
+
+export interface SqlCard {
+  id: string;
+  sql: string;
+  label: string;
+}
+
+export interface CardSlot {
+  label: string;
+  prefix?: string;
+  suffix?: string;
+  initial?: string;
+  stage?: string;
+}
 
 export interface Question {
   id: string;
   concept: string;
   prompt: string;
-  type: 'choice' | 'sql';
+  type: 'choice' | 'sql' | 'cards';
   options?: string[];
   answer?: number;
   sql?: string;
   ordered?: boolean;
   check?: string;
+  cards?: SqlCard[];
+  slots?: CardSlot[];
+  mode?: 'assemble' | 'repair' | 'multi';
+  hints?: string[];
+  reference?: string[];
   explanation: string;
   covers?: string[];
 }
@@ -115,6 +138,22 @@ export function matchesSqlEvidence(actual: SqlEvidence, expected: SqlEvidence, o
   });
 }
 
+export function assembleCards(question: Question, placement: (string | null)[]): string | null {
+  const { cards, slots } = question;
+  if (!cards || !slots?.length || slots.length !== placement.length || new Set(placement).size !== placement.length) {
+    return null;
+  }
+  const byId = new Map(cards.map(card => [card.id, card]));
+  const clauses: string[] = [];
+  for (const [index, slot] of slots.entries()) {
+    const id = placement[index];
+    const card = id === null ? undefined : byId.get(id);
+    if (!card) return null;
+    clauses.push(`${slot.prefix ?? ''}${card.sql}${slot.suffix ?? ''}`);
+  }
+  return clauses.join(' ');
+}
+
 export function gradeQuestion(question: Question, attempt: Answer | undefined, expected?: SqlEvidence): Grade {
   const grade = {
     id: question.id,
@@ -129,10 +168,14 @@ export function gradeQuestion(question: Question, attempt: Answer | undefined, e
     };
   }
   if (!expected) throw new Error(`Missing SQL reference for ${question.id}`);
+  const submittedSql = question.type === 'cards'
+    ? attempt && 'cards' in attempt && assembleCards(question, attempt.cards)
+    : attempt && 'sql' in attempt && attempt.sql;
+  const evidence = attempt && 'evidence' in attempt ? attempt.evidence : undefined;
   return {
     ...grade,
-    correct: Boolean(attempt && 'sql' in attempt && attempt.sql.trim() && attempt.evidence &&
-      matchesSqlEvidence(attempt.evidence, expected, Boolean(question.ordered))),
+    correct: Boolean(submittedSql && submittedSql.trim() && evidence &&
+      matchesSqlEvidence(evidence, expected, Boolean(question.ordered))),
     sql: question.sql,
   };
 }

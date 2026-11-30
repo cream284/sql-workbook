@@ -1,22 +1,32 @@
 export type Cell = string | number | null
-export type Stage = 'intro' | 'concept' | 'practice' | 'quiz'
+export type Stage = 'intro' | 'concept' | 'practice' | 'quiz' | 'challenge'
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'local' | 'conflict' | 'error'
 
 export interface Answer {
   choice?: number
   sql?: string
+  cards?: (string | null)[]
   evidence?: Cell[][][]
   revealed?: boolean
 }
 
 export interface Question {
   id: string
-  type: 'choice' | 'sql'
+  type: 'choice' | 'sql' | 'cards'
   prompt: string
   concept: string
   options?: string[]
   ordered?: boolean
   check?: string
+  hints?: string[]
+  reference?: string[]
+}
+
+export interface CardQuestion extends Question {
+  type: 'cards'
+  mode?: 'assemble' | 'repair' | 'multi'
+  cards: { id: string; sql: string; label: string }[]
+  slots: { label: string; prefix?: string; suffix?: string; initial?: string; stage?: string }[]
 }
 
 export interface Draft {
@@ -36,6 +46,9 @@ export interface LessonSummary {
 }
 
 export interface Activity extends Omit<LessonSummary, 'status'> {
+  version?: string
+  seed?: string
+  fixtures?: string[]
   kind: 'lesson' | 'exam' | 'review'
   explanation: string[]
   example: string

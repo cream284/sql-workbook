@@ -1,5 +1,6 @@
 import './styles.css'
 import { api, ApiError } from './api'
+import { composeSql, isCardAnswerComplete, isCardQuestion, place, placements, renderCardBuilder } from './cards'
 import { clearSubmittedLocalDrafts, DraftSession, localActivities } from './drafts'
 import { SqlRunner, sqlRunner } from './sql'
 import { clearPending, sendSubmission, submissionPending } from './submissions'
@@ -39,9 +40,14 @@ let message = ''
 let failure = ''
 let requestId = 0
 let confirmSubmit = false
-let challengeOpen = false
 let schemaOpen = false
 let schema: SqlResult | undefined
+let schemaRequest: Promise<SqlResult> | undefined
+let schemaVersion: string | undefined
+const selectedCards = new Map<string, { cardId: string; slot?: number }>()
+const undoCards = new Map<string, (string | null)[][]>()
+const shownHints = new Map<string, number>()
+const openReferences = new Set<string>()
 const schemaRunner = new SqlRunner()
 
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, character =>
@@ -59,8 +65,12 @@ const study = (id: string) => '#study/' + encodeURIComponent(id)
 const canAnswer = () => !!active && !active.conflict && !busy
 const done = (question: Question, answers: Record<string, Answer>) => {
   const answer = answers[question.id]
+  if (isCardQuestion(question)) return isCardAnswerComplete(question, answer)
   return question.type === 'choice' ? Number.isInteger(answer?.choice) : Boolean(answer?.sql?.trim())
 }
+const activityVersion = (activity = active?.activity) => activity?.version ?? bootstrap?.version ?? ''
+const activitySeed = () => active?.activity.seed ?? bootstrap?.seed ?? ''
+const activityFixtures = () => active?.activity.fixtures ?? bootstrap?.fixtures ?? []
 
 function nav() {
   const route = currentRoute()
@@ -80,7 +90,7 @@ function recentDrafts() {
     const updated = new Date(draft.updatedAt).getTime() || 0
     map.set(draft.id, Math.max(updated, map.get(draft.id) ?? 0))
   }
-  if (submissionPending(bootstrap.user.id, 'review', bootstrap.version)) map.set('review', Date.now())
+  if (submissionPending(bootstrap.user.id, 'review')) map.set('review', Date.now())
   return [...map.entries()]
     .sort((first, second) => second[1] - first[1])
     .map(([id]) => id)
@@ -207,22 +217,52 @@ function sqlPanel(question: Question, answer: Answer) {
         `<button class="button dark small" type="button" data-action="sql" data-id="${escapeHtml(question.id)}" ${busy ? 'disabled' : ''}>SQL 실행 <span aria-hidden="true">▷</span></button>`}
       <kbd>Ctrl + Enter</kbd>
     </div>
-    <details class="sql-schema" ${schemaOpen ? 'open' : ''}><summary>테이블 구조</summary>
-      <div id="schema-${escapeHtml(question.id)}">${schema ? renderSchema(schema) : '<p>테이블을 불러오는 중입니다.</p>'}</div></details>
+    ${schemaPanel(question.id)}
     <div class="sql-results" id="result-${escapeHtml(question.id)}" aria-live="polite">${sqlOutput(question.id)}</div>
   </section>`
+}
+
+function schemaPanel(id: string) {
+  return `<details class="sql-schema" ${schemaOpen ? 'open' : ''}><summary>테이블 구조</summary>
+    <div id="schema-${escapeHtml(id)}">${schema ? renderSchema(schema) : '<p>테이블을 불러오는 중입니다.</p>'}</div></details>`
 }
 
 function renderSchema(result: SqlResult) {
   return result.rows.map(row => `<section><strong>${escapeHtml(row[0])}</strong><pre class="code-example">${escapeHtml(row[1])}</pre></section>`).join('')
 }
 
+function questionSupport(question: Question) {
+  const hints = question.hints ?? []
+  const reference = question.reference ?? []
+  const count = shownHints.get(question.id) ?? 0
+  const id = escapeHtml(question.id)
+  if (!hints.length && !reference.length) return ''
+  return `<div class="question-support">
+    ${hints.length ? `<div class="question-hints">
+      ${count ? `<ol aria-label="공개한 힌트">${hints.slice(0, count).map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ol>` : ''}
+      ${count < hints.length ? `<button class="button secondary small" type="button" data-action="hint" data-id="${id}">${count ? '다음 힌트' : '힌트 보기'}</button>` : ''}
+    </div>` : ''}
+    ${reference.length ? `<details class="question-reference" data-id="${id}" ${openReferences.has(question.id) ? 'open' : ''}>
+      <summary>관련 개념</summary><ul>${reference.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul></details>` : ''}
+  </div>`
+}
+
 function questionContent(question: Question, showFeedback: boolean) {
   const answer = active?.data.answers[question.id] ?? {}
+  const builder = isCardQuestion(question) ? renderCardBuilder(question, answer, {
+    selected: selectedCards.get(question.id),
+    undoCount: undoCards.get(question.id)?.length ?? 0,
+    disabled: !canAnswer(),
+    escape: escapeHtml,
+    schema: schemaPanel(question.id),
+    output: sqlOutput(question.id),
+    running: running === question.id,
+  }) : ''
   return `<fieldset class="question-body" ${!canAnswer() ? 'disabled' : ''}><legend>${escapeHtml(question.prompt)}</legend>
     ${question.type === 'choice' ? `<div class="choice-list">
       ${(question.options ?? []).map((option, index) => `<label class="choice"><input type="radio" name="${escapeHtml(question.id)}" data-choice="${escapeHtml(question.id)}" value="${index}" ${index === answer.choice ? 'checked' : ''}><span class="choice-letter" aria-hidden="true">${choiceName(index)}</span><span>${escapeHtml(option)}</span></label>`).join('')}
-    </div>` : sqlPanel(question, answer)}
+    </div>` : builder || sqlPanel(question, answer)}
+    ${showFeedback ? questionSupport(question) : question.type === 'choice' ? schemaPanel(question.id) : ''}
     ${showFeedback ? `<div class="feedback-section"><button class="button secondary small" type="button" data-action="feedback" data-id="${escapeHtml(question.id)}" ${busy ? 'disabled' : ''}>답 확인</button>
       <div id="feedback-${escapeHtml(question.id)}" aria-live="polite">${feedback[question.id] ? renderFeedback(feedback[question.id]) : ''}</div></div>` : ''}
   </fieldset>`
@@ -277,10 +317,19 @@ function lessonConcept(activity: Activity) {
 }
 
 function lessonPractice(activity: Activity) {
-  const practiceQuestion = activity.questions.find(question => question.type === 'sql')
+  const practiceQuestion = activity.questions.find(isCardQuestion) ?? activity.questions.find(question => question.type === 'sql')
   return `<section class="activity-card stage-content"><h2>SQL 실습</h2>
     ${practiceQuestion ? questionContent(practiceQuestion, true) : `<p>${escapeHtml(activity.summary)}</p>`}
     <div class="activity-actions"><button class="button secondary" type="button" data-action="stage" data-stage="concept">이전</button><button class="button primary" type="button" data-action="stage" data-stage="quiz">확인 퀴즈 <span aria-hidden="true">→</span></button></div>
+  </section>`
+}
+
+function lessonChallenge(activity: Activity) {
+  if (!activity.challenge) return lessonPractice(activity)
+  return `<section class="activity-card stage-content">
+    <p class="eyebrow">10분 · 선택 활동</p><h2>선택 도전</h2>
+    ${questionContent(activity.challenge, true)}
+    <div class="activity-actions"><button class="button primary" type="button" data-action="stage" data-stage="quiz">확인 퀴즈로 돌아가기</button></div>
   </section>`
 }
 
@@ -298,7 +347,7 @@ function renderQuiz(session: DraftSession) {
     <ol class="questions" aria-label="문항 목록">${activity.questions.map((item, index) => `<li><button type="button" data-action="question" data-index="${index}" class="${data.index === index ? 'current ' : ''}${done(item, data.answers) ? 'answered' : ''}" aria-label="${index + 1}번${done(item, data.answers) ? ' 답변 완료' : ''}" ${data.index === index ? 'aria-current="step"' : ''}>${index + 1}</button></li>`).join('')}</ol>
     <p class="eyebrow question-kicker">문항 ${data.index + 1}</p>
     ${questionContent(question, !isTimed)}
-    ${challenge && last ? `<details class="challenge" ${challengeOpen ? 'open' : ''}><summary>선택 도전 · 10분</summary>${questionContent(challenge, true)}</details>` : ''}
+    ${challenge && last ? '<button class="button secondary challenge-entry" type="button" data-action="stage" data-stage="challenge">선택 도전 · 10분 <span aria-hidden="true">→</span></button>' : ''}
     ${confirmSubmit ? `<div class="notice warning">미응답 ${total - answered}문항은 오답으로 채점됩니다. 답안을 제출할까요?</div>` : ''}
     <div class="activity-actions">
       ${data.index > 0 ? `<button class="button secondary" type="button" data-action="question" data-index="${data.index - 1}">이전 문제</button>` : activity.kind === 'lesson' ? '<button class="button secondary" type="button" data-action="stage" data-stage="practice">실습으로</button>' : ''}
@@ -335,7 +384,7 @@ function renderActivity(session: DraftSession) {
     ${message ? `<p class="notice ${message.includes('다시 로그인') ? 'warning' : ''}" role="status">${escapeHtml(message)} ${message.includes('다시 로그인') ? '<button type="button" class="text-button" data-action="reload">다시 로그인</button>' : ''}</p>` : ''}
     ${activity.submission ? renderOutcome(activity, activity.submission) :
       data.stage === 'intro' ? lessonIntro(activity) : data.stage === 'concept' ? lessonConcept(activity) :
-      data.stage === 'practice' ? lessonPractice(activity) : renderQuiz(session)}
+      data.stage === 'practice' ? lessonPractice(activity) : data.stage === 'challenge' ? lessonChallenge(activity) : renderQuiz(session)}
   </main>`
 }
 
@@ -385,8 +434,11 @@ async function navigate() {
   message = ''
   busy = false
   confirmSubmit = false
-  challengeOpen = false
   schemaOpen = false
+  selectedCards.clear()
+  undoCards.clear()
+  shownHints.clear()
+  openReferences.clear()
   if (!bootstrap) return
   const route = currentRoute()
   if (!route.startsWith('study/')) {
@@ -427,12 +479,12 @@ async function navigate() {
   }
   render()
   try {
-    const pending = submissionPending(bootstrap.user.id, id, bootstrap.version)
+    const pending = submissionPending(bootstrap.user.id, id)
     let prior: Submission | undefined
     if (pending) {
       try {
         prior = await sendSubmission(bootstrap.user.id, pending)
-        clearSubmittedLocalDrafts(bootstrap.user.id, id, pending.revision)
+        clearSubmittedLocalDrafts(bootstrap.user.id, id, pending.revision, pending.version)
         completedCache[id] = prior
       } catch (error) {
         if (error instanceof ApiError && [400, 404, 409, 413].includes(error.status)) {
@@ -448,7 +500,13 @@ async function navigate() {
       kind: 'review', explanation: [], example: '', questions: [], draft: null, submission: prior,
     } : await api<Activity>(id === 'review' ? '/review' : `/lessons/${id}`)
     if (token !== requestId || !bootstrap) return
-    const session: DraftSession = new DraftSession(bootstrap.user.id, activity, bootstrap.version, () => updateSaveStatus(session))
+    const version = activityVersion(activity)
+    if (version !== schemaVersion) {
+      schema = undefined
+      schemaVersion = version
+      schemaRunner.cancel()
+    }
+    const session: DraftSession = new DraftSession(bootstrap.user.id, activity, version, () => updateSaveStatus(session))
     active = session
     render()
     if (!activity.submission && activity.questions.length > 0 && !session.conflict) {
@@ -505,12 +563,84 @@ function getQuestion(id: string) {
     (active?.activity.challenge?.id === id ? active.activity.challenge : undefined)
 }
 
+function editCards(action: string, id: string, rawIndex?: string, cardId?: string) {
+  if (!canAnswer() || !active || running) return
+  const question = getQuestion(id)
+  if (!question || !isCardQuestion(question)) return
+  const values = placements(question, active.data.answers[id])
+  const selected = selectedCards.get(id)
+  const index = rawIndex === undefined ? -1 : Number(rawIndex)
+  const stack = undoCards.get(id) ?? []
+  let next = values
+  let focusIndex = index
+
+  if (action === 'pick-card' && cardId && !values.includes(cardId) && question.cards.some(card => card.id === cardId)) {
+    if (selected?.cardId === cardId && selected.slot === undefined) {
+      selectedCards.delete(id)
+    } else {
+      selectedCards.set(id, { cardId })
+      const firstEmpty = values.indexOf(null)
+      focusIndex = firstEmpty < 0 ? 0 : firstEmpty
+    }
+  } else if (action === 'place-card' && Number.isInteger(index) && index >= 0 && index < values.length) {
+    const present = values[index]
+    if (selected) {
+      next = place(values, selected.cardId, index, selected.slot)
+      selectedCards.delete(id)
+    } else if (present) {
+      selectedCards.set(id, { cardId: present, slot: index })
+    } else {
+      message = '카드 모음에서 놓을 카드를 먼저 골라 주세요.'
+    }
+  } else if (action === 'remove-card' && Number.isInteger(index) && index >= 0 && index < values.length) {
+    next = [...values]
+    next[index] = null
+    selectedCards.delete(id)
+  } else if (action === 'undo-card') {
+    next = stack.pop() ?? values
+    selectedCards.delete(id)
+    focusIndex = Math.max(0, values.findIndex((tile, slot) => tile !== next[slot]))
+  } else if (action === 'clear-card') {
+    focusIndex = selected?.slot ?? values.indexOf(null)
+    selectedCards.delete(id)
+  }
+
+  if (next !== values) {
+    if (action !== 'undo-card') stack.push(values)
+    if (stack.length > 50) stack.shift()
+    undoCards.set(id, stack)
+    updateAnswer(id, { cards: next })
+    delete output[id]
+  }
+  render()
+  if (focusIndex >= 0) {
+    root.querySelector<HTMLElement>(`[data-action="place-card"][data-id="${CSS.escape(id)}"][data-index="${focusIndex}"]`)?.focus({ preventScroll: true })
+  } else if (cardId) {
+    root.querySelector<HTMLElement>(`[data-action="pick-card"][data-id="${CSS.escape(id)}"][data-card="${CSS.escape(cardId)}"]`)?.focus({ preventScroll: true })
+  }
+}
+
+function sourceSql(question: Question, answer: Answer) {
+  if (!isCardQuestion(question)) return answer.sql
+  return isCardAnswerComplete(question, answer) && answer.cards ? composeSql(question, answer.cards) : undefined
+}
+
+function recordInitialCards(question?: Question) {
+  if (!active || !question || !isCardQuestion(question)) return
+  const current = active.data.answers[question.id]
+  if (current?.cards) return
+  const initial = { cards: placements(question, current) }
+  if (isCardAnswerComplete(question, initial)) updateAnswer(question.id, initial)
+}
+
 async function run(id: string) {
   const session = active
   if (!session || !bootstrap || busy) return
-  const answer = id === 'example' ? session.activity.example : session.data.answers[id]?.sql
-  if (!answer?.trim()) {
-    output[id] = { error: '실행할 SQL을 입력해 주세요.' }
+  const question = getQuestion(id)
+  recordInitialCards(question)
+  const sql = id === 'example' ? session.activity.example : question && sourceSql(question, session.data.answers[id] ?? {})
+  if (!sql?.trim()) {
+    output[id] = { error: question && isCardQuestion(question) ? '모든 슬롯에 카드를 놓아 주세요.' : '실행할 SQL을 입력해 주세요.' }
     render()
     document.getElementById('sql-' + id)?.focus()
     return
@@ -518,7 +648,7 @@ async function run(id: string) {
   running = id
   render()
   try {
-    const result = await sqlRunner.run(bootstrap.seed, answer, getQuestion(id)?.check)
+    const result = await sqlRunner.run(activitySeed(), sql, question?.check)
     if (session === active) output[id] = { result }
   } catch (error) {
     if (session === active) output[id] = { error: error instanceof Error ? error.message : 'SQL을 실행할 수 없습니다.' }
@@ -531,11 +661,14 @@ async function run(id: string) {
 }
 
 async function withEvidence(question: Question, answer: Answer): Promise<Answer> {
-  if (question.type === 'choice' || !answer.sql?.trim() || !bootstrap) return answer
+  if (question.type === 'choice' || !bootstrap) return answer
+  const sql = sourceSql(question, answer)
+  if (!sql?.trim()) return answer
+  const fixtures = activityFixtures()
   try {
     const evidence: NonNullable<Answer['evidence']> = []
-    for (const fixture of bootstrap.fixtures) {
-      const result = await sqlRunner.run(fixture, answer.sql, question.check)
+    for (const fixture of fixtures) {
+      const result = await sqlRunner.run(fixture, sql, question.check)
       evidence.push(result.rows)
     }
     return { ...answer, evidence }
@@ -548,9 +681,10 @@ async function check(id: string) {
   const session = active
   const question = getQuestion(id)
   if (!session || !question || session.activity.kind === 'exam' || busy || running || session.conflict) return
+  recordInitialCards(question)
   const answer = session.data.answers[id]
   if (!done(question, session.data.answers)) {
-    message = '먼저 답안을 입력해 주세요.'
+    message = isCardQuestion(question) ? '모든 슬롯에 카드를 놓아 주세요.' : '먼저 답안을 입력해 주세요.'
     render()
     return
   }
@@ -597,7 +731,8 @@ async function submit() {
   render()
   try {
     if (!await session.flush() || active !== session || session.activity.submission) return
-    const pending = submissionPending(bootstrap.user.id, activity.id, bootstrap.version)
+    const version = activityVersion(activity)
+    const pending = submissionPending(bootstrap.user.id, activity.id, version)
     let request = pending?.revision === session.revision ? pending : null
     if (!request) {
       const allQuestions = [...activity.questions, ...(activity.challenge ? [activity.challenge] : [])]
@@ -607,7 +742,7 @@ async function submit() {
         if (done(question, session.data.answers)) answers[question.id] = await withEvidence(question, session.data.answers[question.id])
       }
       request = {
-        activityId: activity.id, version: bootstrap.version, attemptId: crypto.randomUUID(), revision: session.revision, answers,
+        activityId: activity.id, version, attemptId: crypto.randomUUID(), revision: session.revision, answers,
       }
     }
     if (active !== session) return
@@ -615,7 +750,7 @@ async function submit() {
     if (active !== session) return
     activity.submission = result
     completedCache[activity.id] = result
-    clearSubmittedLocalDrafts(bootstrap.user.id, activity.id, session.revision)
+    clearSubmittedLocalDrafts(bootstrap.user.id, activity.id, session.revision, version)
     try { await refresh() } catch { /* The submitted result is already confirmed. */ }
     window.scrollTo({ top: 0, behavior: 'instant' })
   } catch (error) {
@@ -659,7 +794,7 @@ async function saveExit() {
 root.addEventListener('click', event => {
   const target = (event.target as Element).closest<HTMLElement>('[data-action]')
   if (!target) return
-  const { action, id, index, stage } = target.dataset
+  const { action, id, index, stage, card } = target.dataset
   if (action === 'reload') location.reload()
   if (action === 'retry') void navigate()
   if (action === 'chapter') {
@@ -675,6 +810,18 @@ root.addEventListener('click', event => {
     render()
   }
   if (action === 'cancel-sql') sqlRunner.cancel()
+  if (id && action && ['pick-card', 'place-card', 'remove-card', 'undo-card', 'clear-card'].includes(action)) {
+    message = ''
+    editCards(action, id, index, card)
+  }
+  if (action === 'hint' && id && active?.activity.kind !== 'exam') {
+    const lastCount = shownHints.get(id) ?? 0
+    const question = getQuestion(id)
+    const allowed = question?.hints?.length ?? 0
+    shownHints.set(id, Math.min(allowed, lastCount + 1))
+    render()
+    root.querySelector<HTMLElement>(`[data-action="hint"][data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
+  }
   if (action === 'stage' || action === 'question') {
     if (!canAnswer() || !active) return
     if (action === 'stage') active.update({ stage: stage as Stage })
@@ -701,23 +848,37 @@ root.addEventListener('keydown', event => {
     event.preventDefault()
     void run(input.dataset.sql)
   }
+  if (event.key === 'Escape') {
+    const builder = input.closest('.card-builder')
+    const picked = builder?.querySelector<HTMLElement>('[data-action="clear-card"]')
+    if (picked?.dataset.id) editCards('clear-card', picked.dataset.id)
+  }
 })
 
 root.addEventListener('toggle', event => {
   const target = event.target as HTMLDetailsElement
-  if (target.matches('.challenge') && target.isConnected) challengeOpen = target.open
+  if (!target.isConnected) return
+  if (target.matches('.question-reference') && target.dataset.id) {
+    if (target.open) openReferences.add(target.dataset.id)
+    else openReferences.delete(target.dataset.id)
+  }
   if (target.matches('.sql-schema') && target.isConnected) {
     schemaOpen = target.open
-    if (target.open && !schema && bootstrap) {
-      const request = schemaRunner.run(bootstrap.seed,
+    if (target.open && !schema && !schemaRequest && bootstrap) {
+      const version = activityVersion()
+      const request = schemaRunner.run(activitySeed(),
         "SELECT name, sql FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+      schemaRequest = request
       void request.then(result => {
+        if (version !== schemaVersion) return
         schema = result
         const panels = root.querySelectorAll('.sql-schema > div')
         for (const panel of panels) panel.innerHTML = renderSchema(result)
       }).catch(error => {
         const panel = target.querySelector('div')
         if (panel) panel.textContent = error instanceof Error ? error.message : '테이블을 불러올 수 없습니다.'
+      }).finally(() => {
+        if (schemaRequest === request) schemaRequest = undefined
       })
     }
   }

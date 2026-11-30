@@ -20,7 +20,8 @@ const prefix = (user: string) => `sql-workbook:draft:${encodeURIComponent(user)}
 const canonical = (value: DraftData) => JSON.stringify([
   value.stage,
   value.index,
-  Object.entries(value.answers).sort(([left], [right]) => left.localeCompare(right)),
+  Object.entries(value.answers).sort(([left], [right]) => left.localeCompare(right))
+    .map(([id, answer]) => [id, Object.entries(answer).sort(([left], [right]) => left.localeCompare(right))]),
 ])
 const same = (left: DraftData, right: DraftData) => canonical(left) === canonical(right)
 const tabId = (() => {
@@ -65,9 +66,11 @@ export function localActivities(user: string) {
   return pendingDrafts(user).map(({id, saved}) => ({id, updatedAt: saved.updatedAt}))
 }
 
-export function clearSubmittedLocalDrafts(user: string, activityId: string, revision: number) {
+export function clearSubmittedLocalDrafts(user: string, activityId: string, revision: number, version: string) {
   for (const pending of pendingDrafts(user)) {
-    if (pending.id === activityId && pending.saved.revision <= revision) remove(pending.key)
+    if (pending.id === activityId && pending.saved.version === version && pending.saved.revision <= revision) {
+      remove(pending.key)
+    }
   }
 }
 
@@ -100,7 +103,7 @@ export class DraftSession {
     if (activity.draft?.stage) this.status = 'saved'
 
     if (activity.submission) {
-      clearSubmittedLocalDrafts(user, activity.id, this.revision)
+      clearSubmittedLocalDrafts(user, activity.id, this.revision, this.version)
       return
     }
     const local = pendingDrafts(user).filter(({id, saved}) => id === activity.id && saved.version === version)
@@ -146,6 +149,8 @@ export class DraftSession {
     if (same(this.data, next) && !this.shouldRecordOpen) return
     this.data = next
     this.persist()
+    this.status = 'saving'
+    this.onStatus()
     this.schedule()
   }
 
@@ -228,9 +233,12 @@ export class DraftSession {
     try {
       const url = this.activity.kind === 'review' ? '/review' : '/lessons/' + encodeURIComponent(this.activity.id)
       const fresh = await api<Activity>(url)
+      if (fresh.version && fresh.version !== this.version) return false
+      if (fresh.questions.some((question, index) => question.id !== this.activity.questions[index]?.id)
+        || fresh.questions.length !== this.activity.questions.length) return false
       if (fresh.submission) {
         this.activity.submission = fresh.submission
-        clearSubmittedLocalDrafts(this.user, this.activity.id, fresh.draft?.revision ?? this.revision)
+        clearSubmittedLocalDrafts(this.user, this.activity.id, fresh.draft?.revision ?? this.revision, this.version)
         this.status = 'saved'
         return true
       }
