@@ -1,4 +1,5 @@
 export type Cell = string | number | null
+export type CourseId = '30' | '60'
 export type Stage = 'intro' | 'concept' | 'practice' | 'quiz' | 'challenge'
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'local' | 'conflict' | 'error'
 
@@ -52,6 +53,8 @@ export interface LessonSummary {
   chapter: number
   minutes: number
   status: 'locked' | 'ready' | 'complete'
+  kind?: 'lesson' | 'exam'
+  carried?: boolean
 }
 
 export interface LessonVisual {
@@ -64,7 +67,7 @@ export interface LessonVisual {
   }[]
 }
 
-export interface Activity extends Omit<LessonSummary, 'status'> {
+export interface Activity extends Omit<LessonSummary, 'status' | 'kind'> {
   version?: string
   seed?: string
   fixtures?: string[]
@@ -82,6 +85,10 @@ export interface Activity extends Omit<LessonSummary, 'status'> {
 export interface Bootstrap {
   user: { id: string; email: string }
   version: string
+  courseId: CourseId
+  courses: { id: CourseId; days: number; completedCount: number; version: string; title: string }[]
+  continuity: { availableDays: number; nextDay: number; applied: boolean; initialized: boolean; carriedCount: number }
+  examDays: string[]
   seed: string
   fixtures: string[]
   lessons: LessonSummary[]

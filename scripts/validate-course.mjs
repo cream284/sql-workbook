@@ -8,12 +8,25 @@ import { assembleCards, matchesSqlEvidence } from "../src/server/learning.ts";
 const coursePath = resolve(process.argv[2] ?? ".private/course.json");
 const expectedPath = resolve(dirname(coursePath), "expected.json");
 const course = JSON.parse(await readFile(coursePath, "utf8"));
-const exams = new Map([
-  [15, { minutes: 30, questions: 12, sql: 6, cards: { choice: 4, assemble: 6, repair: 2, multi: 0 } }],
-  [30, { minutes: 40, questions: 16, sql: 8, cards: { choice: 4, assemble: 8, repair: 0, multi: 4 } }],
-]);
-const synthesis = new Set([5, 10, 14, 20, 27, 28, 29]);
-const chapterEnds = [5, 10, 15, 20, 26, 30];
+const midterm = { minutes: 30, questions: 12, sql: 6, cards: { choice: 4, assemble: 6, repair: 2, multi: 0 } };
+const final = { minutes: 40, questions: 16, sql: 8, cards: { choice: 4, assemble: 8, repair: 0, multi: 4 } };
+
+const standardPlan = {
+  chapterEnds: [5, 10, 15, 20, 26, 30],
+  regularMinutes: 15,
+  synthesis: new Set([5, 10, 14, 20, 27, 28, 29]),
+  synthesisMinutes: 20,
+  exams: new Map([[15, midterm], [30, final]]),
+  totalMinutes: 525,
+};
+const expandedPlan = {
+  chapterEnds: [5, 10, 15, 20, 25, 30, 35, 40, 46, 52, 57, 60],
+  regularMinutes: 10,
+  synthesis: new Set([10, 20, 27, 29, 40, 46, 57, 59]),
+  synthesisMinutes: 15,
+  exams: new Map([[30, midterm], [60, final]]),
+  totalMinutes: 690,
+};
 
 function nonempty(value, name) {
   assert(typeof value === "string" && value.trim(), `${name} is required`);
@@ -165,10 +178,12 @@ function validateExampleGuide(guide, example, label) {
   }
 }
 
-function collectQuestions(course) {
+function collectQuestions(course, plan) {
   const questions = new Map();
   const requiredConcepts = new Map();
   const reviewVariants = new Map();
+  const { chapterEnds, exams, regularMinutes, synthesis, synthesisMinutes, totalMinutes } = plan;
+  const days = chapterEnds.at(-1);
 
   nonempty(course.version, "Course version");
   const useCards = course.version !== "1";
@@ -177,7 +192,7 @@ function collectQuestions(course) {
   assert.equal(course.fixtures[0], course.seed, "First fixture must equal the practice seed");
   for (const fixture of course.fixtures) nonempty(fixture, "Grading fixture");
   assert.equal(new Set(course.fixtures.map(fixture => fixture.trim())).size, course.fixtures.length, "Grading fixtures must differ");
-  assert(Array.isArray(course.lessons) && course.lessons.length === 30, "Exactly 30 lesson entries are required");
+  assert(Array.isArray(course.lessons) && course.lessons.length === days, `Exactly ${days} lesson entries are required`);
   assert(Array.isArray(course.reviews), "Course reviews must be an array");
   let courseMinutes = 0;
 
@@ -188,7 +203,8 @@ function collectQuestions(course) {
     courseMinutes += lesson.minutes;
     assert.equal(lesson.id, String(day), `${label} has an unexpected ID`);
     assert.equal(lesson.chapter, chapterEnds.findIndex(end => day <= end) + 1, `${label} has an unexpected chapter`);
-    assert.equal(lesson.minutes, exam?.minutes ?? (synthesis.has(day) ? 20 : 15), `${label} has an unexpected duration`);
+    assert.equal(lesson.minutes, exam?.minutes ?? (synthesis.has(day) ? synthesisMinutes : regularMinutes),
+      `${label} has an unexpected duration`);
     nonempty(lesson.title, `${label} title`);
     nonempty(lesson.summary, `${label} summary`);
     assert(Array.isArray(lesson.explanation), `${label} explanation must be an array`);
@@ -217,6 +233,13 @@ function collectQuestions(course) {
     }
     assert(lesson.explanation.length > 0, `${label} needs an explanation`);
     nonempty(lesson.example, `${label} SQL example`);
+    if (plan === expandedPlan) {
+      assert(lesson.visual && lesson.exampleGuide, `${label} needs a concept illustration and SQL example guide`);
+      for (const question of lesson.questions.filter(question => question.type === "cards")) {
+        assert(question.guidance?.example && question.walkthrough,
+          `${label}, question ${question.id} needs a worked example and walkthrough`);
+      }
+    }
     assert(queryCount > 0 && lesson.questions.some(question => question.type === "choice"),
       `${label} needs both a practice query and a reasoning question`);
     for (const question of lesson.questions) {
@@ -226,7 +249,7 @@ function collectQuestions(course) {
     }
   }
 
-  assert.equal(courseMinutes, 525, "The required course should run 525 minutes");
+  assert.equal(courseMinutes, totalMinutes, `The required course should run ${totalMinutes} minutes`);
   for (const question of course.reviews) {
     register(questions, question, "Review", { useCards });
     const prompts = reviewVariants.get(question.concept) ?? new Set();
@@ -290,7 +313,9 @@ function readLastResult(database, script) {
 }
 
 function compile(course) {
-  const { questions, requiredConcepts } = collectQuestions(course);
+  assert(["1", "2", "3"].includes(course.version), "Unsupported course version");
+  const plan = course.version === "3" ? expandedPlan : standardPlan;
+  const { questions, requiredConcepts } = collectQuestions(course, plan);
   const expected = Object.create(null);
 
   for (const [index, fixture] of course.fixtures.entries()) {
@@ -305,7 +330,7 @@ function compile(course) {
   }
 
   for (const lesson of course.lessons) {
-    if (exams.has(Number(lesson.id))) continue;
+    if (plan.exams.has(Number(lesson.id))) continue;
     try {
       withFixture(course.seed, database => database.exec(lesson.example));
     } catch (error) {
@@ -333,6 +358,33 @@ function compile(course) {
   return { expected, questionCount: questions.size, conceptCount: requiredConcepts.size };
 }
 
+function validateLegacyCoverage(course, archive) {
+  const coverage = course.legacyCoverage;
+  assert(coverage && typeof coverage === "object" && !Array.isArray(coverage),
+    "The expanded course needs a legacy coverage map");
+  assert.deepEqual(Object.keys(coverage).sort((left, right) => Number(left) - Number(right)),
+    archive.lessons.map(lesson => lesson.id), "Legacy coverage must include exactly the 30-day lessons");
+  const eligible = new Set(course.lessons
+    .filter(lesson => !expandedPlan.exams.has(Number(lesson.id)))
+    .map(lesson => lesson.id));
+  for (const [lessonId, ids] of Object.entries(coverage)) {
+    assert(Array.isArray(ids) && new Set(ids).size === ids.length,
+      `Legacy lesson ${lessonId} must map to a list of unique new lessons`);
+    if (standardPlan.exams.has(Number(lessonId))) {
+      assert.equal(ids.length, 0, "Legacy exams cannot confer completion in the expanded course");
+    }
+    assert(ids.every(id => eligible.has(id)), `Legacy lesson ${lessonId} maps to a missing lesson or exam`);
+  }
+
+  const oldExamDays = [...standardPlan.exams.keys()];
+  for (const [index, newDay] of [...expandedPlan.exams.keys()].entries()) {
+    const oldQuestions = archive.lessons[oldExamDays[index] - 1].questions;
+    const newQuestions = course.lessons[newDay - 1].questions;
+    assert.deepEqual(newQuestions.map(question => question.id), oldQuestions.map(question => question.id),
+      `Day ${newDay} exam must preserve the archived question IDs and order`);
+  }
+}
+
 const { expected, questionCount, conceptCount } = compile(course);
 const versions = new Set([course.version]);
 if (course.archives !== undefined) {
@@ -355,6 +407,11 @@ if (course.archives !== undefined) {
     }
     versions.add(archivedCourse.version);
   }
+}
+if (course.version === "3") {
+  assert(versions.has("1") && versions.has("2"), "The expanded course must retain both 30-day archives");
+  const previous = course.archives.find(archive => archive.course.version === "2");
+  validateLegacyCoverage(course, previous.course);
 }
 
 const temporaryPath = `${expectedPath}.${randomUUID()}.tmp`;

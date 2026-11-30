@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import courseData from '../../.private/course.json';
 import expectedData from '../../.private/expected.json';
+import { carryOverPrefix, examDays, isExamDay, type CourseId } from './courses';
 import {
   advanceReviews, dueConcepts, gradeQuestion, learningStreak, localDay,
   type Answer, type ConceptState, type Grade, type Question, type SqlEvidence,
@@ -41,9 +42,11 @@ interface Course {
   fixtures: string[];
   lessons: Lesson[];
   reviews: Question[];
+  legacyCoverage?: Record<string, string[]>;
 }
 
 interface Workbook {
+  id: CourseId;
   course: Course;
   expected: Record<string, SqlEvidence>;
   lessonById: Map<string, Lesson>;
@@ -52,6 +55,7 @@ interface Workbook {
 
 function workbook(course: Course, expected: Workbook['expected']): Workbook {
   return {
+    id: course.lessons.length === 60 ? '60' : '30',
     course, expected,
     lessonById: new Map(course.lessons.map(lesson => [lesson.id, lesson])),
     reviewById: new Map(course.reviews.map(question => [question.id, question])),
@@ -68,7 +72,13 @@ for (const archive of (courseData as PrivateCourse).archives ?? []) {
   if (versions.has(archive.course.version)) throw new Error('A course version was included more than once.');
   versions.set(archive.course.version, workbook(archive.course, archive.expected));
 }
-const exams = new Set(['15', '30']);
+const heads = new Map<CourseId, Workbook>();
+for (const available of versions.values()) {
+  const current = heads.get(available.id);
+  if (!current || available.course.version.localeCompare(current.course.version, undefined, { numeric: true }) > 0) {
+    heads.set(available.id, available);
+  }
+}
 const reviewSize = 3;
 
 interface Env {
@@ -99,6 +109,25 @@ interface State {
   completed: string[];
   concepts: Record<string, ConceptState>;
   activeDays: string[];
+  exists: boolean;
+}
+
+interface Scope {
+  workbook: Workbook;
+  user: Identity;
+  state: State;
+}
+
+interface CoursePreference {
+  selected_course: CourseId;
+  carried_days: number | null;
+}
+
+interface LearningContext {
+  user: Identity;
+  selected: CourseId;
+  scopes: Map<CourseId, Scope>;
+  continuity: { availableDays: number; nextDay: number; applied: boolean; initialized: boolean; carriedCount: number };
 }
 
 type Answers = Record<string, Answer>;
@@ -366,7 +395,8 @@ function reviewLesson(questions: Question[]): Lesson {
   };
 }
 
-async function workbookForActivity(db: D1Database, user: Identity, activityId: string): Promise<Workbook> {
+async function workbookForActivity(db: D1Database, scope: Scope, activityId: string): Promise<Workbook> {
+  const { user, workbook } = scope;
   let version = await db.prepare(
     `SELECT course_version FROM drafts
      WHERE user_id = ? AND activity_id = ? AND (active = 1 OR question_ids IS NOT NULL)
@@ -379,13 +409,13 @@ async function workbookForActivity(db: D1Database, user: Identity, activityId: s
        ORDER BY submitted_at DESC LIMIT 1`,
     ).bind(user.id, activityId).first<string>('course_version');
   }
-  if (!version) return active;
+  if (!version) return workbook;
   const selected = versions.get(version);
-  if (!selected) throw new ApiError(409, '이어서 공부하려면 운영자가 기존 과정 버전을 복원해야 합니다.');
+  if (!selected || selected.id !== workbook.id) throw new ApiError(409, '이어서 공부하려면 운영자가 기존 과정 버전을 복원해야 합니다.');
   return selected;
 }
 
-async function fetchState(db: D1Database, user: Identity): Promise<State> {
+async function fetchState(db: D1Database, user: Identity, version: string): Promise<State> {
   // Keep the existing progress row as the anchor as content versions change.
   const row = await db.prepare(
     `SELECT course_version, revision, completed, concepts, active_days
@@ -393,12 +423,113 @@ async function fetchState(db: D1Database, user: Identity): Promise<State> {
   ).bind(user.id).first<StoredState>();
 
   return row ? {
+    exists: true,
     version: row.course_version,
     revision: row.revision,
     completed: JSON.parse(row.completed),
     concepts: JSON.parse(row.concepts),
     activeDays: JSON.parse(row.active_days),
-  } : { version: active.course.version, revision: 0, completed: [], concepts: {}, activeDays: [] };
+  } : { version, revision: 0, completed: [], concepts: {}, activeDays: [], exists: false };
+}
+
+async function getScope(db: D1Database, identity: Identity, workbook: Workbook): Promise<Scope> {
+  const user = workbook.id === '30' ? identity : { ...identity, id: await digest(`course:${identity.id}:${workbook.id}`) };
+  return { user, workbook, state: await fetchState(db, user, workbook.course.version) };
+}
+
+async function hasLearningRecord(db: D1Database, scope: Scope | undefined): Promise<boolean> {
+  if (!scope) return false;
+  if (scope.state.exists) return true;
+  const row = await db.prepare(
+    `SELECT activity_id FROM drafts WHERE user_id = ? AND (active = 1 OR question_ids IS NOT NULL)
+     UNION ALL SELECT activity_id FROM submissions WHERE user_id = ? LIMIT 1`,
+  ).bind(scope.user.id, scope.user.id).first<string>('activity_id');
+  return row !== null;
+}
+
+async function learningContext(db: D1Database, identity: Identity): Promise<LearningContext> {
+  const preference = await db.prepare(
+    'SELECT selected_course, carried_days FROM learner_course_preferences WHERE user_id = ?',
+  ).bind(identity.id).first<CoursePreference>();
+  const scopes = new Map(await Promise.all([...heads.values()].map(async workbook =>
+    [workbook.id, await getScope(db, identity, workbook)] as const)));
+  const [hasLegacy, hasNew] = await Promise.all([
+    hasLearningRecord(db, scopes.get('30')),
+    hasLearningRecord(db, scopes.get('60')),
+  ]);
+  const selected = preference?.selected_course ?? (hasLegacy || !scopes.has('60') ? '30' : '60');
+  if (!scopes.has(selected)) throw new ApiError(409, '이어서 공부하려면 운영자가 기존 과정을 복원해야 합니다.');
+
+  const availableDays = carryOverPrefix(
+    scopes.get('30')?.state.completed ?? [],
+    scopes.get('60')?.workbook.course.legacyCoverage ?? {},
+  ).length;
+  const carriedCount = preference?.carried_days ?? 0;
+  return {
+    user: identity, selected, scopes,
+    continuity: {
+      availableDays, nextDay: availableDays + 1, carriedCount,
+      initialized: hasNew || preference?.carried_days != null,
+      applied: carriedCount > 0,
+    },
+  };
+}
+
+function checkCourseScope(request: Request, context: LearningContext) {
+  const claimed = request.headers.get('X-Workbook-Course');
+  const writes = request.method !== 'GET' && request.method !== 'HEAD';
+  if ((claimed !== null && claimed !== context.selected) || (claimed === null && writes && heads.size > 1)) {
+    throw new ApiError(409, '학습 과정이 바뀌었습니다. 페이지를 새로고침해 주세요.', 'course_scope_changed');
+  }
+}
+
+async function chooseCourse(db: D1Database, context: LearningContext, body: Record<string, unknown>): Promise<void> {
+  const { courseId, carryOver } = body;
+  if ((courseId !== '30' && courseId !== '60') || !context.scopes.has(courseId) ||
+      (carryOver !== undefined && typeof carryOver !== 'boolean') || (carryOver && courseId !== '60')) {
+    throw new ApiError(400, '선택할 수 있는 학습 과정이 아닙니다.');
+  }
+  if (carryOver && !context.continuity.initialized && !context.continuity.availableDays) {
+    throw new ApiError(409, '이어갈 수 있는 완료 진도가 없습니다.');
+  }
+
+  const { id } = context.user;
+  const current = context.selected;
+  const writes = [db.prepare(
+    `INSERT OR IGNORE INTO learner_course_preferences (user_id, selected_course) VALUES (?, ?)`,
+  ).bind(id, current)];
+  if (courseId === '30') {
+    writes.push(db.prepare(
+      'UPDATE learner_course_preferences SET selected_course = ? WHERE user_id = ? AND selected_course = ?',
+    ).bind(courseId, id, current));
+  } else {
+    const scope = context.scopes.get('60')!;
+    // The first choice is final. Progress and snapshots may have appeared after bootstrap.
+    const count = carryOver ? context.continuity.availableDays : 0;
+    writes.push(db.prepare(
+      `UPDATE learner_course_preferences
+       SET selected_course = '60', carried_days = COALESCE(carried_days, CASE
+         WHEN EXISTS (SELECT 1 FROM learner_state WHERE user_id = ?)
+           OR EXISTS (SELECT 1 FROM drafts WHERE user_id = ? AND (active = 1 OR question_ids IS NOT NULL))
+           OR EXISTS (SELECT 1 FROM submissions WHERE user_id = ?)
+         THEN 0 ELSE ? END)
+       WHERE user_id = ? AND selected_course = ?`,
+    ).bind(scope.user.id, scope.user.id, scope.user.id, count, id, current));
+
+    if (count > 0) {
+      const days = Array.from({ length: count }, (_, index) => String(index + 1));
+      writes.push(db.prepare(
+        `INSERT OR IGNORE INTO learner_state (user_id, course_version, revision, completed)
+         SELECT ?, ?, 1, ? FROM learner_course_preferences
+         WHERE user_id = ? AND selected_course = '60' AND carried_days = ?
+           AND NOT EXISTS (SELECT 1 FROM learner_state WHERE user_id = ?)`,
+      ).bind(scope.user.id, scope.workbook.course.version, JSON.stringify(days), id, count, scope.user.id));
+    }
+  }
+  const results = await db.batch(writes);
+  if (!results[1].meta.changes) {
+    throw new ApiError(409, '다른 곳에서 학습 과정을 바꿨습니다. 페이지를 새로고침해 주세요.', 'course_scope_changed');
+  }
 }
 
 async function fetchDraft(db: D1Database, user: Identity, version: string, activityId: string): Promise<StoredDraft | null> {
@@ -442,24 +573,42 @@ async function getActivity(
   const lesson = lessonById.get(activityId);
   if (!lesson) throw new ApiError(404, '수업을 찾을 수 없습니다.');
   if (lessonStatus(lesson, state) === 'locked') throw new ApiError(403, '이전 수업을 먼저 완료해 주세요.');
-  return { lesson, kind: exams.has(lesson.id) ? 'exam' : 'lesson', draft: await fetchDraft(db, user, version, activityId) };
+  return { lesson, kind: isExamDay(workbook.id, lesson.id) ? 'exam' : 'lesson', draft: await fetchDraft(db, user, version, activityId) };
 }
 
 function allQuestions(lesson: Lesson): Question[] {
   return lesson.challenge ? [...lesson.questions, lesson.challenge] : lesson.questions;
 }
 
-async function bootstrap(db: D1Database, user: Identity, course: Course, state: State, today: string) {
+async function bootstrap(db: D1Database, context: LearningContext, today: string) {
+  const { selected, scopes, continuity } = context;
+  const { user, workbook: { course }, state } = scopes.get(selected)!;
+  const carriedCount = selected === '60' ? continuity.carriedCount : 0;
   const drafts = await db.prepare(
     `SELECT activity_id AS id, updated_at AS updatedAt, course_version AS version
      FROM drafts WHERE user_id = ? AND active = 1 ORDER BY updated_at DESC`,
   ).bind(user.id).all<{ id: string; updatedAt: string; version: string }>();
   return json({
-    user,
+    user: context.user,
+    courseId: selected,
+    courses: [...scopes.entries()].sort(([left], [right]) => Number(right) - Number(left)).map(([id, scope]) => ({
+      id,
+      days: Number(id),
+      title: `${id}일 과정`,
+      completedCount: scope.state.completed.length,
+      version: scope.workbook.course.version,
+    })),
+    examDays: examDays[selected],
+    continuity,
     version: course.version,
     seed: course.seed,
     fixtures: course.fixtures,
-    lessons: course.lessons.map(lesson => ({ ...publicLesson(lesson), status: lessonStatus(lesson, state) })),
+    lessons: course.lessons.map(lesson => ({
+      ...publicLesson(lesson),
+      kind: isExamDay(selected, lesson.id) ? 'exam' : 'lesson',
+      status: lessonStatus(lesson, state),
+      carried: Number(lesson.id) <= carriedCount,
+    })),
     drafts: drafts.results,
     dueCount: dueConcepts(state.concepts, today).length,
     today,
@@ -468,10 +617,14 @@ async function bootstrap(db: D1Database, user: Identity, course: Course, state: 
   });
 }
 
-async function getActivityResponse(db: D1Database, user: Identity, course: Course, activity: Activity) {
+async function getActivityResponse(
+  db: D1Database, user: Identity, workbook: Workbook, activity: Activity, carriedCount: number,
+) {
   const { lesson, draft, kind } = activity;
-  const currentLesson = active.lessonById.get(lesson.id);
-  const sharesExample = currentLesson?.example === lesson.example && active.course.seed === course.seed;
+  const { course, id } = workbook;
+  const current = heads.get(id);
+  const currentLesson = current?.lessonById.get(lesson.id);
+  const sharesExample = currentLesson?.example === lesson.example && current?.course.seed === course.seed;
   const visual = lesson.visual ?? (sharesExample ? currentLesson?.visual : undefined);
   return json({
     ...publicLesson(lesson),
@@ -479,6 +632,7 @@ async function getActivityResponse(db: D1Database, user: Identity, course: Cours
     seed: course.seed,
     fixtures: course.fixtures,
     kind,
+    carried: kind === 'lesson' && Number(lesson.id) <= carriedCount,
     explanation: lesson.explanation,
     example: lesson.example,
     visual: kind === 'lesson' ? visual : undefined,
@@ -550,8 +704,9 @@ function stableAnswers(value: unknown): string {
 }
 
 async function submit(
-  db: D1Database, user: Identity, state: State, body: Record<string, unknown>, now: Date,
+  db: D1Database, scope: Scope, body: Record<string, unknown>, now: Date,
 ) {
+  const { user, state } = scope;
   const { activityId, attemptId, version } = body;
   if (typeof activityId !== 'string' || typeof attemptId !== 'string' ||
       !/^[A-Za-z0-9_-]{8,128}$/.test(attemptId)) throw new ApiError(400, '제출 번호가 올바르지 않습니다.');
@@ -560,7 +715,7 @@ async function submit(
   const previous = await findSubmission(db, user, version, attemptId);
   if (previous) return idempotentResponse(previous, requestHash);
 
-  const workbook = await workbookForActivity(db, user, activityId);
+  const workbook = await workbookForActivity(db, scope, activityId);
   const { course, expected } = workbook;
   const revision = revisionOf(body, course.version);
   const { lesson, draft, kind } = await getActivity(db, user, workbook, state, activityId, now);
@@ -626,14 +781,22 @@ async function submit(
   throw new ApiError(409, conflict);
 }
 
-async function api(request: Request, url: URL, env: Env, user: Identity) {
+async function api(request: Request, url: URL, env: Env, identity: Identity) {
   const db = env.WORKBOOK_DB;
   const now = new Date();
-  const state = await fetchState(db, user);
   const { pathname } = url;
   const { method } = request;
+  const context = await learningContext(db, identity);
+  if (method === 'GET' && pathname === '/api/bootstrap') return bootstrap(db, context, localDay(now));
+  checkCourseScope(request, context);
 
-  if (method === 'GET' && pathname === '/api/bootstrap') return bootstrap(db, user, active.course, state, localDay(now));
+  if (method === 'PUT' && pathname === '/api/course') {
+    await chooseCourse(db, context, await requestBody(request, url));
+    return bootstrap(db, await learningContext(db, identity), localDay(now));
+  }
+  const scope = context.scopes.get(context.selected)!;
+  const { user, state } = scope;
+  const carriedCount = context.selected === '60' ? context.continuity.carriedCount : 0;
   if (method === 'GET' && pathname === '/api/history') {
     const rows = await db.prepare(
       'SELECT course_version, result FROM submissions WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 100',
@@ -641,24 +804,24 @@ async function api(request: Request, url: URL, env: Env, user: Identity) {
     return json({ submissions: rows.results.map(row => ({ version: row.course_version, ...JSON.parse(row.result) })) });
   }
   if (method === 'GET' && pathname === '/api/review') {
-    const workbook = await workbookForActivity(db, user, 'review');
-    return getActivityResponse(db, user, workbook.course, await getActivity(db, user, workbook, state, 'review', now, true));
+    const workbook = await workbookForActivity(db, scope, 'review');
+    return getActivityResponse(db, user, workbook, await getActivity(db, user, workbook, state, 'review', now, true), carriedCount);
   }
   const lessonMatch = /^\/api\/lessons\/(\d{1,2})$/.exec(pathname);
   if (method === 'GET' && lessonMatch) {
-    const workbook = await workbookForActivity(db, user, lessonMatch[1]);
-    return getActivityResponse(db, user, workbook.course, await getActivity(db, user, workbook, state, lessonMatch[1], now));
+    const workbook = await workbookForActivity(db, scope, lessonMatch[1]);
+    return getActivityResponse(db, user, workbook, await getActivity(db, user, workbook, state, lessonMatch[1], now), carriedCount);
   }
   const draftMatch = /^\/api\/drafts\/(\d{1,2}|review)$/.exec(pathname);
   if (method === 'PUT' && draftMatch) {
     const body = await requestBody(request, url);
-    const workbook = await workbookForActivity(db, user, draftMatch[1]);
+    const workbook = await workbookForActivity(db, scope, draftMatch[1]);
     const activity = await getActivity(db, user, workbook, state, draftMatch[1], now);
     return saveDraft(db, user, workbook.course.version, activity, body, now);
   }
   const feedbackMatch = /^\/api\/feedback\/(\d{1,2}|review)$/.exec(pathname);
   if (method === 'POST' && feedbackMatch) {
-    const workbook = await workbookForActivity(db, user, feedbackMatch[1]);
+    const workbook = await workbookForActivity(db, scope, feedbackMatch[1]);
     const activity = await getActivity(db, user, workbook, state, feedbackMatch[1], now);
     if (activity.kind === 'exam') throw new ApiError(403, '시험 해설은 제출 후 볼 수 있습니다.');
     const body = await requestBody(request, url);
@@ -667,7 +830,7 @@ async function api(request: Request, url: URL, env: Env, user: Identity) {
     return json(gradeQuestion(question, parseAnswer(body.answer, question, true), workbook.expected[question.id]));
   }
   if (method === 'POST' && pathname === '/api/submissions') {
-    return submit(db, user, state, await requestBody(request, url), now);
+    return submit(db, scope, await requestBody(request, url), now);
   }
   throw new ApiError(404, '페이지를 찾을 수 없습니다.');
 }

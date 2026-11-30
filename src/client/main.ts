@@ -4,15 +4,29 @@ import { type CardSelection, composeSql, isCardAnswerComplete, isCardQuestion, p
 import { clearSubmittedLocalDrafts, DraftSession, localActivities } from './drafts'
 import { SqlRunner, sqlRunner } from './sql'
 import { clearPending, sendSubmission, submissionPending } from './submissions'
-import type { Activity, Answer, Bootstrap, LessonSummary, LessonVisual, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
+import type { Activity, Answer, Bootstrap, CourseId, LessonSummary, LessonVisual, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
 
-const chapters = [
+const legacyChapters = [
   { title: '필요한 행과 열 찾기', level: '입문', symbol: '▤' },
   { title: '숫자로 요약하기', level: '초급', symbol: 'Σ' },
   { title: '테이블 연결하기', level: '초급', symbol: '⨝' },
   { title: '쿼리를 단계로 나누기', level: '중급', symbol: '∷' },
   { title: '데이터 변경과 분석', level: '심화', symbol: '↗' },
   { title: '실무형 과제와 종합 평가', level: '응용', symbol: '✓' },
+]
+const extendedChapters = [
+  { title: '표 읽기와 조회', level: '입문', symbol: '01' },
+  { title: '조건과 정렬', level: '초급', symbol: '02' },
+  { title: '조건 확장과 집계 입문', level: '초급', symbol: '03' },
+  { title: '그룹별 요약', level: '초급', symbol: '04' },
+  { title: '두 표 연결하기', level: '초급', symbol: '05' },
+  { title: '조인 종합과 중간시험', level: '중급', symbol: '06' },
+  { title: '서브쿼리', level: '중급', symbol: '07' },
+  { title: '쿼리 나누고 합치기', level: '중급', symbol: '08' },
+  { title: '테이블과 데이터 변경', level: '중급', symbol: '09' },
+  { title: '윈도 함수', level: '심화', symbol: '10' },
+  { title: '결과 검증과 프로젝트', level: '응용', symbol: '11' },
+  { title: '전 범위 복습과 최종시험', level: '종합', symbol: '12' },
 ]
 const stages: { id: Stage; title: string; minutes: number }[] = [
   { id: 'intro', title: '떠올리기', minutes: 3 },
@@ -27,11 +41,15 @@ const root = rootElement
 
 let bootstrap: Bootstrap | undefined
 let active: DraftSession | undefined
+let closingDraft: Promise<boolean> | undefined
 let history: Submission[] = []
 let historyLoading = false
 let selectedChapter = 0
 let completedCache: Record<string, Submission> = {}
 let chapterWasSelected = false
+let courseChooserOpen = false
+let courseSwitching = false
+let courseSwitchError = ''
 let feedback: Record<string, QuestionResult> = {}
 let output: Record<string, { result?: SqlResult; error?: string }> = {}
 let running = ''
@@ -60,8 +78,9 @@ const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, c
 
 const currentRoute = () => location.hash.slice(1)
 const dayNumber = (id: string) => id.padStart(2, '0')
-const examName = (id: string) => id === '15' ? '중간시험' : '최종시험'
-const isExam = (id: string) => id === '15' || id === '30'
+const chaptersForCourse = () => bootstrap?.courseId === '60' ? extendedChapters : legacyChapters
+const examDays = () => bootstrap?.examDays ?? (bootstrap?.courseId === '60' ? ['30', '60'] : ['15', '30'])
+const localScope = (data: Bootstrap) => data.courseId === '60' ? `${data.user.id}:60` : data.user.id
 const choiceName = (index: number) => String.fromCharCode(65 + index)
 const activityTitle = (id: string) => id === 'review' ? '오답 복습' :
   bootstrap?.lessons.find(lesson => lesson.id === id)?.title ?? `${id}회차`
@@ -90,21 +109,22 @@ function nav() {
 function recentDrafts() {
   if (!bootstrap) return []
   const map = new Map<string, number>()
-  for (const draft of [...bootstrap.drafts, ...localActivities(bootstrap.user.id)]) {
+  const scope = localScope(bootstrap)
+  for (const draft of [...bootstrap.drafts, ...localActivities(scope)]) {
     const updated = new Date(draft.updatedAt).getTime() || 0
     map.set(draft.id, Math.max(updated, map.get(draft.id) ?? 0))
   }
-  if (submissionPending(bootstrap.user.id, 'review')) map.set('review', Date.now())
+  if (submissionPending(scope, 'review')) map.set('review', Date.now())
   return [...map.entries()]
     .sort((first, second) => second[1] - first[1])
     .map(([id]) => id)
-    .filter(id => id === 'review' || bootstrap?.lessons.some(lesson => lesson.id === id && lesson.status === 'ready'))
+    .filter(id => id === 'review' || bootstrap?.lessons.some(lesson => lesson.id === id && (lesson.status === 'ready' || lesson.carried)))
 }
 
 function lessonCard(lesson: LessonSummary) {
-  const status = { locked: '잠김', ready: '학습하기', complete: '완료' }[lesson.status]
+  const status = lesson.carried ? '이전 진도 반영' : { locked: '잠김', ready: '학습하기', complete: '완료' }[lesson.status]
   const tag = lesson.status === 'locked' ? 'div' : 'a'
-  return `<${tag} class="lesson-card ${lesson.status}" ${lesson.status === 'locked' ? 'aria-disabled="true"' : `href="${study(lesson.id)}"`}>
+  return `<${tag} class="lesson-card ${lesson.status}${lesson.carried ? ' carried' : ''}" ${lesson.status === 'locked' ? 'aria-disabled="true"' : `href="${study(lesson.id)}"`}>
     <span class="day-number" aria-hidden="true">${lesson.status === 'complete' ? '✓' : dayNumber(lesson.id)}</span>
     <span class="lesson-card-copy">
       <strong>${escapeHtml(lesson.title)}</strong>
@@ -114,6 +134,32 @@ function lessonCard(lesson: LessonSummary) {
   </${tag}>`
 }
 
+function renderCourseChooser(data: Bootstrap) {
+  const { courses, courseId, continuity } = data
+  const canCarry = Boolean(continuity && !continuity.initialized && continuity.availableDays > 0)
+  const switchButton = (course: CourseId, text: string, carry = false) =>
+    `<button class="button ${carry ? 'primary' : 'secondary'} small" type="button"
+      data-action="switch-course" data-course="${course}" data-carry="${carry}" ${courseSwitching ? 'disabled' : ''}>${text}</button>`
+  return `<section id="course-chooser" class="course-chooser" aria-labelledby="course-chooser-title">
+    <div class="course-chooser-heading"><h2 id="course-chooser-title">학습 과정 선택</h2><p>과정별 진도, 복습, 시험 기록을 각각 이어갈 수 있어요.</p></div>
+    <div class="course-choices">${courses.map(course => {
+      const current = course.id === courseId
+      const carryEligible = course.id === '60' && !course.completedCount && canCarry
+      return `<article class="course-choice${current ? ' active-course' : ''}">
+        <div class="course-choice-top"><h3>${escapeHtml(course.title)}</h3>${current ? '<span class="course-current">현재 과정</span>' : ''}</div>
+        <p class="course-choice-count">${course.completedCount} / ${course.days}회차 완료</p>
+        ${!current && carryEligible ? `<p class="course-continuity">이전 과정에서 익힌 내용으로 ${continuity.availableDays}회차까지 진도를 반영할 수 있어요.</p>
+          <div class="course-choice-actions">${switchButton(course.id, `${continuity.nextDay}회차에서 시작`, true)}${switchButton(course.id, '1회차부터 시작')}</div>`
+          : !current ? `<div class="course-choice-actions">${switchButton(course.id,
+              course.id === '30' ? '30일 과정 열기' : continuity?.initialized ? '60일 과정 이어서 학습' : '60일 과정 시작')}</div>`
+          : ''}
+      </article>`
+    }).join('')}</div>
+    ${courseSwitching ? '<p class="course-switch-status" role="status">학습 과정을 여는 중입니다.</p>' : ''}
+    ${courseSwitchError ? `<p class="course-switch-status" role="alert">${escapeHtml(courseSwitchError)}</p>` : ''}
+  </section>`
+}
+
 function renderHome() {
   if (!bootstrap) return ''
   const { lessons, completedCount, dueCount } = bootstrap
@@ -121,17 +167,23 @@ function renderHome() {
   const current = next ?? lessons.at(-1)
   const resumeIds = recentDrafts()
   const resume = resumeIds[0]
+  const chapters = chaptersForCourse()
   const chapter = chapters[selectedChapter] ?? chapters[0]
   const visibleLessons = lessons.filter(lesson => lesson.chapter === selectedChapter + 1)
   const chapterComplete = visibleLessons.filter(lesson => lesson.status === 'complete').length
   const percent = Math.round(100 * completedCount / lessons.length)
-  return `<main class="shell home">
-    <div class="home-heading"><h1>학습 지도</h1><p>30회차로 SQL의 기초부터 데이터 분석까지 익혀 보세요.</p></div>
+  const hasCourses = (bootstrap.courses?.length ?? 0) > 1
+  const currentCourse = bootstrap.courses?.find(course => course.id === bootstrap?.courseId)
+  return `<main class="shell home${bootstrap.courseId === '60' ? ' extended-course-home' : ''}">
+    <div class="home-heading"><div><h1>학습 지도</h1><p>${escapeHtml(currentCourse?.title ?? `SQL ${lessons.length}일 과정`)} · ${chapters.length}개 챕터</p></div>
+      ${hasCourses ? `<button class="button secondary" type="button" data-action="toggle-courses" aria-expanded="${courseChooserOpen}"${courseChooserOpen ? ' aria-controls="course-chooser"' : ''} ${courseSwitching ? 'disabled' : ''}>과정 선택 <span aria-hidden="true">${courseChooserOpen ? '▴' : '▾'}</span></button>` : ''}
+    </div>
+    ${hasCourses && courseChooserOpen ? renderCourseChooser(bootstrap) : ''}
     <div class="home-grid">
       <section class="next-card">
         <div class="next-card-copy">
           <p class="eyebrow">${resume ? '진행 중인 학습' : current && next ? `다음 회차 · ${current.minutes}분` : '과정 완료'}</p>
-          <h2>${escapeHtml(resume ? activityTitle(resume) : current && next ? current.title : '30회차를 모두 마쳤어요.')}</h2>
+          <h2>${escapeHtml(resume ? activityTitle(resume) : current && next ? current.title : `${lessons.length}회차를 모두 마쳤어요.`)}</h2>
           <p>${escapeHtml(resume ? '마지막으로 저장한 위치에서 다시 시작해요.' : current && next ? current.summary : '오늘의 복습에서 배운 감각을 이어가세요.')}</p>
           <a class="button primary" href="${resume ? study(resume) : next ? study(next.id) : '#review'}">${resume ? '이어서 학습' : next ? '수업 시작' : '복습하기'} <span aria-hidden="true">→</span></a>
         </div>
@@ -145,15 +197,18 @@ function renderHome() {
         <h2>내 학습 진도</h2>
         <div class="progress-numbers"><strong>${completedCount}</strong><span> / ${lessons.length}회차 완료</span></div>
         <div class="progress-track" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100" aria-label="학습 진도"><span style="width:${percent}%"></span></div>
+        ${bootstrap.courseId === '60' && bootstrap.continuity?.carriedCount ? `<p class="carried-note">이전 진도 ${bootstrap.continuity.carriedCount}회차 포함</p>` : ''}
         <a class="review-link" href="#review"><span>오늘의 복습</span><span>${dueCount}문제 <span aria-hidden="true">›</span></span></a>
       </section>
     </div>
     ${resumeIds.length > 1 ? `<section class="resume-list"><h2>진행 중인 다른 학습</h2>
       ${resumeIds.slice(1).map(id => `<a href="${study(id)}">${escapeHtml(activityTitle(id))} <span aria-hidden="true">→</span></a>`).join('')}</section>` : ''}
     <div class="chapter-area">
-      <aside class="chapter-navigation"><h2>챕터</h2><div>
+      <aside class="chapter-navigation"><h2>챕터</h2><div class="chapter-buttons">
         ${chapters.map((entry, index) => `<button type="button" data-action="chapter" data-index="${index}" class="chapter-option ${index === selectedChapter ? 'selected' : ''}" aria-pressed="${index === selectedChapter}"><span class="chapter-symbol" aria-hidden="true">${entry.symbol}</span><span><strong>${entry.title}</strong><small>${entry.level}</small></span></button>`).join('')}
-      </div></aside>
+      </div>${bootstrap.courseId === '60' ? `<div class="chapter-picker"><label for="chapter-picker">챕터 선택</label><select id="chapter-picker" data-chapter-picker>
+        ${chapters.map((entry, index) => `<option value="${index}" ${index === selectedChapter ? 'selected' : ''}>${index + 1}. ${entry.title}</option>`).join('')}
+      </select></div>` : ''}</aside>
       <section class="chapter-lessons"><div class="section-head"><div><p class="eyebrow">챕터 ${selectedChapter + 1} · ${chapter.level}</p><h2>${chapter.title}</h2></div><span class="section-count">${chapterComplete} / ${visibleLessons.length} 완료</span></div>
         <div class="lesson-list">${visibleLessons.map(lessonCard).join('')}</div>
       </section>
@@ -186,10 +241,10 @@ function renderHistory() {
   return `<main class="shell narrow overview-screen"><p class="eyebrow">평가</p><h1>시험 기록</h1>
     ${historyLoading ? '<p role="status">시험 기록을 불러오는 중입니다.</p>' : ''}
     ${message ? `<p role="status">${escapeHtml(message)}</p>` : ''}
-    <div class="exam-list">${['15', '30'].map(id => {
+    <div class="exam-list">${examDays().map((id, index) => {
       const record = history.find(result => result.activityId === id) ?? completedCache[id]
       const lesson = bootstrap?.lessons.find(item => item.id === id)
-      return `<section class="exam-card"><div><p class="eyebrow">${id}회차 · ${lesson?.minutes ?? (id === '15' ? 30 : 40)}분</p><h2>${examName(id)}</h2>
+      return `<section class="exam-card"><div><p class="eyebrow">${escapeHtml(id)}회차 · ${lesson?.minutes ?? (index === 0 ? 30 : 40)}분</p><h2>${index === 0 ? '중간시험' : '최종시험'}</h2>
         <p>${record ? `${record.correctCount} / ${record.total}개 정답` : lesson?.status === 'ready' ? '이전 회차를 마쳤어요.' : '이전 회차를 마치면 열립니다.'}</p></div>
         ${record ? `<div class="exam-score"><strong>${record.score}점</strong><a href="${study(id)}">결과 보기 <span aria-hidden="true">→</span></a></div>` :
           lesson?.status === 'ready' ? `<a class="button secondary" href="${study(id)}">${recentDrafts().includes(id) ? '이어서 풀기' : '시험 시작'}</a>` : '<span class="status-tag">잠김</span>'}
@@ -410,18 +465,29 @@ function lessonChallenge(activity: Activity) {
   </section>`
 }
 
+function hasSeparateConfirmation(activity: Activity) {
+  return bootstrap?.courseId === '60' && activity.kind === 'lesson'
+}
+
+function quizQuestions(activity: Activity) {
+  return hasSeparateConfirmation(activity)
+    ? activity.questions.filter(question => question.type === 'choice')
+    : activity.questions
+}
+
 function renderQuiz(session: DraftSession) {
   const { activity, data } = session
   const isTimed = activity.kind === 'exam'
-  const question = activity.questions[data.index]
-  const answered = activity.questions.filter(item => done(item, data.answers)).length
+  const questions = quizQuestions(activity)
+  const question = questions[data.index]
+  const answered = questions.filter(item => done(item, data.answers)).length
   if (!question) return `<section class="activity-card stage-content"><h2>지금 풀 복습 문제가 없어요</h2><a class="button primary" href="#home">학습 지도로</a></section>`
-  const total = activity.questions.length
+  const total = questions.length
   const last = data.index === total - 1
   const challenge = activity.challenge
   return `<section class="activity-card stage-content">
     <div class="quiz-header"><h2>${activity.kind === 'lesson' ? '확인 퀴즈' : isTimed ? '시험 문제' : '복습 문제'}</h2><span>${answered} / ${total} 답변</span></div>
-    <ol class="questions" aria-label="문항 목록">${activity.questions.map((item, index) => `<li><button type="button" data-action="question" data-index="${index}" class="${data.index === index ? 'current ' : ''}${done(item, data.answers) ? 'answered' : ''}" aria-label="${index + 1}번${done(item, data.answers) ? ' 답변 완료' : ''}" ${data.index === index ? 'aria-current="step"' : ''}>${index + 1}</button></li>`).join('')}</ol>
+    <ol class="questions" aria-label="문항 목록">${questions.map((item, index) => `<li><button type="button" data-action="question" data-index="${index}" class="${data.index === index ? 'current ' : ''}${done(item, data.answers) ? 'answered' : ''}" aria-label="${index + 1}번${done(item, data.answers) ? ' 답변 완료' : ''}" ${data.index === index ? 'aria-current="step"' : ''}>${index + 1}</button></li>`).join('')}</ol>
     <p class="eyebrow question-kicker">문항 ${data.index + 1}</p>
     ${questionContent(question, !isTimed)}
     ${challenge && last ? '<button class="button secondary challenge-entry" type="button" data-action="stage" data-stage="challenge">선택 도전 · 10분 <span aria-hidden="true">→</span></button>' : ''}
@@ -446,13 +512,14 @@ const saveLabels = {
 function renderActivity(session: DraftSession) {
   const { activity, data } = session
   const status = saveLabels[session.status]
-  const chapter = chapters[activity.chapter - 1]
+  const chapter = chaptersForCourse()[activity.chapter - 1]
   const chapterLabel = activity.kind === 'review' ? '간격 복습' : `챕터 ${activity.chapter} · ${chapter?.level ?? ''} · ${activity.id}회차`
   return `<main class="shell narrow activity">
     <div class="activity-top"><a class="back-link" href="#${activity.kind === 'review' ? 'review' : 'home'}">← ${activity.kind === 'review' ? '복습' : '학습 지도'}</a>
       ${activity.submission ? '' : `<div class="save-area"><span id="save-status" role="status">${status}</span><button class="button secondary small" type="button" data-action="save-exit" ${busy ? 'disabled' : ''}>저장하고 나가기</button></div>`}
     </div>
     <div class="activity-heading"><p class="eyebrow">${chapterLabel} · ${activity.minutes}분</p><h1>${escapeHtml(activity.title)}</h1><p>${escapeHtml(activity.summary)}</p></div>
+    ${activity.carried && !activity.submission ? '<p class="notice">이전 과정의 진도가 반영된 회차입니다. 개념과 예제를 다시 보거나 문제를 풀 수 있어요.</p>' : ''}
     ${activity.kind === 'exam' && !activity.submission ? '<div class="exam-note">권장 시간이 지나도 제출할 수 있습니다. 해설은 제출 후에 열립니다.</div>' : ''}
     ${activity.kind === 'lesson' && !activity.submission ? `<ol class="stage-track" aria-label="수업 단계">
       ${stages.map((stage, index) => `<li><button class="${stage.id === data.stage ? 'current' : ''}" type="button" data-action="stage" data-stage="${stage.id}" ${stage.id === data.stage ? 'aria-current="step"' : ''}><span>${index + 1}</span>${stage.title}</button></li>`).join('')}
@@ -494,7 +561,24 @@ function updateSaveStatus(session: DraftSession) {
 async function refresh() {
   bootstrap = await api<Bootstrap>('/bootstrap')
   const next = bootstrap.lessons.find(lesson => lesson.status === 'ready')
-  if (!chapterWasSelected) selectedChapter = (next?.chapter ?? 6) - 1
+  if (!chapterWasSelected) selectedChapter = (next?.chapter ?? chaptersForCourse().length) - 1
+}
+
+async function selectCourse(course: CourseId, carryOver: boolean) {
+  if (!bootstrap || bootstrap.courseId === course || courseSwitching || active) return
+  courseSwitching = true
+  courseSwitchError = ''
+  render()
+  try {
+    await closingDraft
+    await api<Bootstrap>('/course', 'PUT', { courseId: course, carryOver })
+    window.history.replaceState(null, '', '#home')
+    window.location.reload()
+  } catch (error) {
+    courseSwitching = false
+    courseSwitchError = error instanceof Error ? error.message : '학습 과정을 바꿀 수 없습니다.'
+    render()
+  }
 }
 
 async function navigate() {
@@ -502,7 +586,12 @@ async function navigate() {
   if (active) {
     const previous = active
     active = undefined
-    void previous.flush(true).finally(() => previous.dispose())
+    const closing = previous.flush(true)
+    closingDraft = closing
+    void closing.finally(() => {
+      previous.dispose()
+      if (closingDraft === closing) closingDraft = undefined
+    })
   }
   sqlRunner.cancel()
   feedback = {}
@@ -553,23 +642,24 @@ async function navigate() {
   }
 
   const id = route.slice('study/'.length)
-  if (!/^(review|[1-9]|[12][0-9]|30)$/.test(id)) {
+  if (id !== 'review' && !bootstrap.lessons.some(lesson => lesson.id === id)) {
     message = '유효한 회차를 선택해 주세요.'
     render()
     return
   }
   render()
   try {
-    const pending = submissionPending(bootstrap.user.id, id)
+    const scope = localScope(bootstrap)
+    const pending = submissionPending(scope, id)
     let prior: Submission | undefined
     if (pending) {
       try {
-        prior = await sendSubmission(bootstrap.user.id, pending)
-        clearSubmittedLocalDrafts(bootstrap.user.id, id, pending.revision, pending.version)
+        prior = await sendSubmission(scope, pending)
+        clearSubmittedLocalDrafts(scope, id, pending.revision, pending.version)
         completedCache[id] = prior
       } catch (error) {
-        if (error instanceof ApiError && [400, 404, 409, 413].includes(error.status)) {
-          clearPending(bootstrap.user.id, id)
+        if (error instanceof ApiError && !error.code && [400, 404, 409, 413].includes(error.status)) {
+          clearPending(scope, id)
         } else {
           throw error
         }
@@ -587,7 +677,7 @@ async function navigate() {
       schemaVersion = version
       schemaRunner.cancel()
     }
-    const session: DraftSession = new DraftSession(bootstrap.user.id, activity, version, () => updateSaveStatus(session))
+    const session: DraftSession = new DraftSession(scope, activity, version, () => updateSaveStatus(session))
     active = session
     render()
     if (!activity.submission && activity.questions.length > 0 && !session.conflict) {
@@ -615,7 +705,7 @@ async function start() {
 function updateAnswer(id: string, answer: Answer) {
   const session = active
   if (!session || !canAnswer()) return
-  if (bootstrap) clearPending(bootstrap.user.id, session.activity.id)
+  if (bootstrap) clearPending(localScope(bootstrap), session.activity.id)
   const previous = session.data.answers[id]
   const merged = previous?.revealed ? { ...answer, revealed: true } : answer
   session.update({ answers: { ...session.data.answers, [id]: merged } })
@@ -836,11 +926,20 @@ async function submit() {
   const session = active
   if (!session || !bootstrap || busy || running || session.conflict) return
   const { activity } = session
+  const scope = localScope(bootstrap)
   const missing = activity.questions.findIndex(question => !done(question, session.data.answers))
   if (activity.kind !== 'exam' && missing >= 0) {
-    session.update({ index: missing })
-    message = '확인 퀴즈의 모든 문제에 답해 주세요.'
+    const unanswered = activity.questions[missing]
+    if (hasSeparateConfirmation(activity) && isCardQuestion(unanswered)) {
+      practiceQuestionIndex = lessonPracticeQuestions(activity).indexOf(unanswered)
+      session.update({ stage: 'practice' })
+      message = '먼저 SQL 실습에 카드를 배치해 주세요. 확인 퀴즈 답안은 저장했습니다.'
+    } else {
+      session.update({ index: quizQuestions(activity).indexOf(unanswered) })
+      message = '확인 퀴즈의 모든 문제에 답해 주세요.'
+    }
     render()
+    root.querySelector<HTMLElement>('.stage-content h2')?.scrollIntoView({ block: 'nearest' })
     return
   }
   if (activity.kind === 'exam' && missing >= 0 && !confirmSubmit) {
@@ -855,7 +954,7 @@ async function submit() {
   try {
     if (!await session.flush() || active !== session || session.activity.submission) return
     const version = activityVersion(activity)
-    const pending = submissionPending(bootstrap.user.id, activity.id, version)
+    const pending = submissionPending(scope, activity.id, version)
     let request = pending?.revision === session.revision ? pending : null
     if (!request) {
       const allQuestions = [...activity.questions, ...(activity.challenge ? [activity.challenge] : [])]
@@ -869,21 +968,21 @@ async function submit() {
       }
     }
     if (active !== session) return
-    const result = await sendSubmission(bootstrap.user.id, request)
+    const result = await sendSubmission(scope, request)
     if (active !== session) return
     activity.submission = result
     completedCache[activity.id] = result
-    clearSubmittedLocalDrafts(bootstrap.user.id, activity.id, session.revision, version)
+    clearSubmittedLocalDrafts(scope, activity.id, session.revision, version)
     try { await refresh() } catch { /* The submitted result is already confirmed. */ }
     window.scrollTo({ top: 0, behavior: 'instant' })
   } catch (error) {
     if (active !== session) return
-    if (error instanceof ApiError && error.status === 409) {
-      clearPending(bootstrap.user.id, activity.id)
+    if (error instanceof ApiError && !error.code && error.status === 409) {
+      clearPending(scope, activity.id)
       await session.getRemote()
       if (active !== session) return
     } else if (error instanceof ApiError && [400, 404, 413].includes(error.status)) {
-      clearPending(bootstrap.user.id, activity.id)
+      clearPending(scope, activity.id)
     }
     if (!activity.submission) message = error instanceof Error ? error.message : '답안을 제출할 수 없습니다.'
   } finally {
@@ -917,9 +1016,16 @@ async function saveExit() {
 root.addEventListener('click', event => {
   const target = (event.target as Element).closest<HTMLElement>('[data-action]')
   if (!target) return
-  const { action, id, index, stage, card } = target.dataset
+  const { action, id, index, stage, card, course, carry } = target.dataset
   if (action === 'reload') location.reload()
   if (action === 'retry') void navigate()
+  if (action === 'toggle-courses') {
+    courseChooserOpen = !courseChooserOpen
+    courseSwitchError = ''
+    render()
+    root.querySelector<HTMLElement>('[data-action="toggle-courses"]')?.focus({ preventScroll: true })
+  }
+  if (action === 'switch-course' && (course === '30' || course === '60')) void selectCourse(course, carry === 'true')
   if (action === 'chapter') {
     selectedChapter = Number(index)
     chapterWasSelected = true
@@ -998,6 +1104,16 @@ root.addEventListener('input', event => {
   const input = event.target as HTMLInputElement
   if (input.dataset.sql) updateAnswer(input.dataset.sql, { sql: input.value })
   if (input.dataset.choice) updateAnswer(input.dataset.choice, { choice: Number(input.value) })
+})
+
+root.addEventListener('change', event => {
+  if (!(event.target instanceof HTMLSelectElement) || !event.target.hasAttribute('data-chapter-picker')) return
+  const selected = Number(event.target.value)
+  if (!chaptersForCourse()[selected]) return
+  selectedChapter = selected
+  chapterWasSelected = true
+  render()
+  root.querySelector<HTMLElement>('[data-chapter-picker]')?.focus({ preventScroll: true })
 })
 
 root.addEventListener('keydown', event => {

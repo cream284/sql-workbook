@@ -1,14 +1,23 @@
+import type { CourseId } from './types'
+
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message)
   }
 }
 
 let learnerId: string | undefined
+let courseId: CourseId | undefined
 
 function scopeChanged(): never {
   window.location.reload()
-  throw new ApiError(409, '학습 기록이 새로 시작되었습니다. 페이지를 새로고침해 주세요.')
+  throw new ApiError(409, '학습 기록이 새로 시작되었습니다. 페이지를 새로고침해 주세요.', 'learner_scope_changed')
+}
+
+function courseScopeChanged(): never {
+  window.history.replaceState(null, '', '#home')
+  window.location.reload()
+  throw new ApiError(409, '선택한 학습 과정이 바뀌었습니다.', 'course_scope_changed')
 }
 
 export async function api<T>(path: string, method = 'GET', payload?: unknown, keepalive = false): Promise<T> {
@@ -18,6 +27,7 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown, ke
     const headers = new Headers()
     if (body) headers.set('Content-Type', 'application/json')
     if (learnerId) headers.set('X-Workbook-Learner', learnerId)
+    if (courseId) headers.set('X-Workbook-Course', courseId)
     response = await fetch('/api' + path, {
       method,
       keepalive: keepalive && (!body || new TextEncoder().encode(body).byteLength < 60000),
@@ -36,8 +46,10 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown, ke
   }
   const data = await response.json()
   if (!response.ok) {
-    if (response.status === 409 && data && typeof data === 'object' &&
-        'code' in data && data.code === 'learner_scope_changed') scopeChanged()
+    if (response.status === 409 && data && typeof data === 'object' && 'code' in data) {
+      if (data.code === 'learner_scope_changed') scopeChanged()
+      if (data.code === 'course_scope_changed') courseScopeChanged()
+    }
     const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
       ? data.error
       : '요청을 처리할 수 없습니다.'
@@ -50,6 +62,9 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown, ke
     }
     if (learnerId && learnerId !== user.id) scopeChanged()
     learnerId = user.id
+    const selected = data && typeof data === 'object' && 'courseId' in data && data.courseId === '60' ? '60' : '30'
+    if (courseId && courseId !== selected) courseScopeChanged()
+    courseId = selected
   }
   return data as T
 }
