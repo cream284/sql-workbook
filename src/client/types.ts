@@ -72,6 +72,7 @@ export interface Activity extends Omit<LessonSummary, 'status'> {
   explanation: string[]
   visual?: LessonVisual
   example: string
+  exampleGuide?: { caption: string; steps: { sql: string; label: string; effect: string }[] }
   questions: Question[]
   challenge?: Question
   draft: Draft | null

@@ -157,6 +157,20 @@ p { line-height: 1.65; }
 .concept-table th, .concept-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .concept-table th { color: var(--green); background: var(--leaf); font-weight: 750; }
 .concept-table .null-cell { color: var(--muted); font-style: italic; }
+.example-guide { min-width: 0; padding: 14px; border: 1px solid #d5dfd1; border-radius: 13px; background: #f0f4eb; margin: 0; }
+.example-guide figcaption { color: var(--green); font-weight: 750; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.example-guide-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 9px 0 11px; }
+.example-guide-step { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 38px; padding: 6px 9px; border: 1px solid #cad9c9; border-radius: 7px; color: var(--green); background: var(--card); text-align: left; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.example-guide-step:hover { background: #edf3e8; }
+.example-guide-step[aria-pressed=true] { border-color: var(--green); background: var(--leaf); }
+.example-guide-number { display: inline-grid; place-items: center; flex: 0 0 20px; min-width: 20px; min-height: 20px; padding: 1px 3px; border-radius: 5px; background: var(--leaf); color: var(--green); font: 700 11px var(--mono); }
+.example-guide-step[aria-pressed=true] .example-guide-number, .example-guide-label .example-guide-number { color: #fffdf0; background: var(--green); }
+.example-guide-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+.example-guide .example-panel { min-width: 0; grid-area: 1 / 1; }
+.example-guide-effect { min-width: 0; grid-area: 1 / 2; display: grid; gap: 6px; justify-items: start; padding: 10px; border: 1px solid #d5dfd1; border-radius: 8px; background: var(--card); color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.example-guide-label { display: flex; gap: 6px; align-items: center; color: var(--green); font-weight: 750; }
+.example-guide-effect > code { max-width: 100%; padding: 3px 6px; border-radius: 4px; color: var(--green); background: var(--leaf); white-space: pre-wrap; }
+.example-panel mark { border-radius: 2px; color: #2e2413; background: #ffda8e; box-decoration-break: clone; }
 .activity-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 9px; border-top: 1px solid var(--line); margin-top: 5px; padding-top: 15px; }
 .activity-actions .primary { margin-left: auto; }
 .exam-note, .notice { margin: 14px 0; border: 1px solid #dce2d5; border-radius: 10px; padding: 12px 13px; color: var(--green); background: var(--leaf); font-size: 13px; }
@@ -332,6 +346,10 @@ p { line-height: 1.65; }
   .concept-step:not(:last-child)::before { top: calc(100% + 3px); left: 50%; height: 12px; width: 0; border-top: 0; border-left: 1.5px solid #6a836e; }
   .concept-step:not(:last-child)::after { top: calc(100% + 8px); left: calc(50% - 3px); transform: rotate(135deg); }
   .card-guidance-example .concept-step { grid-template-columns: 75px minmax(0, 1fr); align-items: baseline; gap: 7px; }
+  .example-guide { padding: 10px; }
+  .example-guide-grid { grid-template-columns: minmax(0, 1fr); }
+  .example-guide .example-panel, .example-guide-effect { grid-area: auto; }
+  .example-guide-step { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }

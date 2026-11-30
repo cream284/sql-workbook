@@ -148,6 +148,23 @@ function validateConceptVisual(visual, label) {
   }
 }
 
+function validateExampleGuide(guide, example, label) {
+  nonempty(guide?.caption, `${label} example guide caption`);
+  assert(Array.isArray(guide.steps) && guide.steps.length >= 2 && guide.steps.length <= 4,
+    `${label} example guide requires two to four steps`);
+  const fragments = new Set();
+  for (const step of guide.steps) {
+    nonempty(step?.label, `${label} example guide step label`);
+    nonempty(step?.effect, `${label} example guide step effect`);
+    nonempty(step?.sql, `${label} example guide SQL fragment`);
+    const offset = typeof example === "string" ? example.indexOf(step.sql) : -1;
+    assert(offset >= 0 && example.indexOf(step.sql, offset + 1) === -1,
+      `${label} example guide SQL must match one fragment in the executable example`);
+    assert(!fragments.has(step.sql), `${label} example guide repeats a SQL fragment`);
+    fragments.add(step.sql);
+  }
+}
+
 function collectQuestions(course) {
   const questions = new Map();
   const requiredConcepts = new Map();
@@ -177,6 +194,7 @@ function collectQuestions(course) {
     assert(Array.isArray(lesson.explanation), `${label} explanation must be an array`);
     for (const paragraph of lesson.explanation) nonempty(paragraph, `${label} explanation paragraph`);
     if (lesson.visual !== undefined) validateConceptVisual(lesson.visual, label);
+    if (lesson.exampleGuide !== undefined) validateExampleGuide(lesson.exampleGuide, lesson.example, label);
     assert(Array.isArray(lesson.questions), `${label} questions must be an array`);
     for (const question of lesson.questions) register(questions, question, label, { useCards });
     if (lesson.challenge) register(questions, lesson.challenge, `${label} challenge`, { useCards, optional: true });

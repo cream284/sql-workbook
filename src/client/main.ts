@@ -45,6 +45,8 @@ let schema: SqlResult | undefined
 let schemaRequest: Promise<SqlResult> | undefined
 let schemaVersion: string | undefined
 let practiceQuestionIndex = 0
+let exampleGuideIndex = 0
+let revisitingConcept = false
 const selectedCards = new Map<string, CardSelection>()
 const undoCards = new Map<string, (string | null)[][]>()
 const shownHints = new Map<string, number>()
@@ -294,6 +296,7 @@ function renderOutcome(activity: Activity, submission: Submission) {
       ${submission.results.map((result, index) => `<details class="solution"><summary><span class="solution-indicator ${result.correct ? 'correct' : 'incorrect'}" aria-label="${result.correct ? '정답' : '오답'}">${result.correct ? '✓' : '×'}</span> <span>${index + 1}. ${escapeHtml(allQuestions.find(question => question.id === result.id)?.prompt ?? result.concept)}</span></summary>${renderFeedback(result)}</details>`).join('')}
     </div>
     <div class="activity-actions"><a class="button secondary" href="#home">학습 지도</a>
+      ${activity.kind === 'lesson' ? '<button class="button secondary" type="button" data-action="revisit-concept">개념과 예제 다시 보기</button>' : ''}
       ${next && next.id !== activity.id ? `<a class="button primary" href="${study(next.id)}">다음 회차 <span aria-hidden="true">→</span></a>` : `<a class="button primary" href="#review">복습으로 <span aria-hidden="true">→</span></a>`}
     </div>
   </section>`
@@ -327,15 +330,53 @@ function renderLessonVisual(visual: LessonVisual) {
     }).join('')}</ol></figure>`
 }
 
-function lessonConcept(activity: Activity) {
+function renderExampleCode(sql: string, fragment?: string) {
+  if (!fragment) return escapeHtml(sql)
+  const start = sql.indexOf(fragment)
+  if (start < 0) return escapeHtml(sql)
+  const end = start + fragment.length
+  return `${escapeHtml(sql.slice(0, start))}<mark>${escapeHtml(sql.slice(start, end))}</mark>${escapeHtml(sql.slice(end))}`
+}
+
+function renderExampleEffect(step: NonNullable<Activity['exampleGuide']>['steps'][number], index: number) {
+  return `<p class="example-guide-label"><span class="example-guide-number" aria-hidden="true">${index + 1}</span>${escapeHtml(step.label)}</p>
+    <code>${escapeHtml(step.sql)}</code>
+    <p>${escapeHtml(step.effect)}</p>`
+}
+
+function renderLessonExample(activity: Activity) {
+  const guide = activity.exampleGuide
+  const selected = guide?.steps[exampleGuideIndex]
+  const panel = `<div class="sql-panel example-panel"><div class="editor-head"><label>예제 SQL</label><span>SQLite</span></div>
+    <pre id="example-sql-code" class="code-example"><code>${renderExampleCode(activity.example, selected?.sql)}</code></pre>
+    <div class="editor-actions">${running === 'example' ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' : '<button class="button dark small" type="button" data-action="sql" data-id="example">예제 실행 ▷</button>'}</div>
+    <div class="sql-results" aria-live="polite">${sqlOutput('example')}</div></div>`
+  if (!guide || !selected) return panel
+
+  return `<figure class="example-guide"><figcaption>${escapeHtml(guide.caption)}</figcaption>
+    <div class="example-guide-steps" role="group" aria-label="예제 SQL 구문 선택">
+      ${guide.steps.map((step, index) => `<button class="example-guide-step" type="button"
+        data-action="example-guide-step" data-index="${index}" aria-pressed="${index === exampleGuideIndex}"
+        aria-controls="example-sql-code example-guide-effect"><span class="example-guide-number">${index + 1}</span>
+        <span>${escapeHtml(step.label)}</span></button>`).join('')}
+    </div>
+    <div class="example-guide-grid">
+      <div id="example-guide-effect" class="example-guide-effect" aria-live="polite" aria-atomic="true">
+        ${renderExampleEffect(selected, exampleGuideIndex)}
+      </div>
+      ${panel}
+    </div>
+  </figure>`
+}
+
+function lessonConcept(activity: Activity, readOnly = false) {
   return `<section class="activity-card stage-content"><h2>개념과 예제</h2>
     ${activity.explanation.map(line => `<p class="lesson-paragraph">${escapeHtml(line)}</p>`).join('')}
     ${activity.visual ? renderLessonVisual(activity.visual) : ''}
-    ${activity.example ? `<div class="sql-panel example-panel"><div class="editor-head"><label>예제 SQL</label><span>SQLite</span></div>
-      <pre class="code-example">${escapeHtml(activity.example)}</pre>
-      <div class="editor-actions">${running === 'example' ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' : '<button class="button dark small" type="button" data-action="sql" data-id="example">예제 실행 ▷</button>'}</div>
-      <div class="sql-results" aria-live="polite">${sqlOutput('example')}</div></div>` : ''}
-    <div class="activity-actions"><button class="button secondary" type="button" data-action="stage" data-stage="intro">이전</button><button class="button primary" type="button" data-action="stage" data-stage="practice">실습하기 <span aria-hidden="true">→</span></button></div>
+    ${activity.example ? renderLessonExample(activity) : ''}
+    <div class="activity-actions">${readOnly
+      ? '<button class="button secondary" type="button" data-action="return-outcome">결과로 돌아가기</button>'
+      : '<button class="button secondary" type="button" data-action="stage" data-stage="intro">이전</button><button class="button primary" type="button" data-action="stage" data-stage="practice">실습하기 <span aria-hidden="true">→</span></button>'}</div>
   </section>`
 }
 
@@ -418,7 +459,7 @@ function renderActivity(session: DraftSession) {
     </ol>` : ''}
     ${session.conflict ? '<section class="notice warning"><h2>두 기기에 서로 다른 초안이 있어요</h2><p>계속 작성할 초안을 선택해 주세요.</p><div><button type="button" class="button primary small" data-action="keep-local">이 기기 초안</button><button type="button" class="button secondary small" data-action="keep-remote">서버 초안</button></div></section>' : ''}
     ${message ? `<p class="notice ${message.includes('다시 로그인') ? 'warning' : ''}" role="status">${escapeHtml(message)} ${message.includes('다시 로그인') ? '<button type="button" class="text-button" data-action="reload">다시 로그인</button>' : ''}</p>` : ''}
-    ${activity.submission ? renderOutcome(activity, activity.submission) :
+    ${activity.submission ? revisitingConcept ? lessonConcept(activity, true) : renderOutcome(activity, activity.submission) :
       data.stage === 'intro' ? lessonIntro(activity) : data.stage === 'concept' ? lessonConcept(activity) :
       data.stage === 'practice' ? lessonPractice(activity) : data.stage === 'challenge' ? lessonChallenge(activity) : renderQuiz(session)}
   </main>`
@@ -472,6 +513,8 @@ async function navigate() {
   confirmSubmit = false
   schemaOpen = false
   practiceQuestionIndex = 0
+  exampleGuideIndex = 0
+  revisitingConcept = false
   selectedCards.clear()
   undoCards.clear()
   shownHints.clear()
@@ -890,6 +933,28 @@ root.addEventListener('click', event => {
     render()
   }
   if (action === 'cancel-sql') sqlRunner.cancel()
+  if ((action === 'revisit-concept' || action === 'return-outcome') &&
+      active?.activity.kind === 'lesson' && active.activity.submission) {
+    revisitingConcept = action === 'revisit-concept'
+    render()
+    const heading = root.querySelector<HTMLElement>(revisitingConcept ? '.stage-content h2' : '.outcome-head h2')
+    heading?.setAttribute('tabindex', '-1')
+    heading?.focus()
+  }
+  if (action === 'example-guide-step' && active && (active.data.stage === 'concept' || revisitingConcept)) {
+    const selected = Number(index)
+    const step = active.activity.exampleGuide?.steps[selected]
+    if (step && selected !== exampleGuideIndex) {
+      exampleGuideIndex = selected
+      for (const stepButton of root.querySelectorAll('[data-action="example-guide-step"]')) {
+        stepButton.setAttribute('aria-pressed', String(stepButton === target))
+      }
+      const code = root.querySelector('#example-sql-code code')
+      const effect = root.querySelector('#example-guide-effect')
+      if (code) code.innerHTML = renderExampleCode(active.activity.example, step.sql)
+      if (effect) effect.innerHTML = renderExampleEffect(step, selected)
+    }
+  }
   if (action === 'practice-question' && canAnswer() && active?.data.stage === 'practice') {
     const selected = Number(index)
     if (lessonPracticeQuestions(active.activity)[selected]) {

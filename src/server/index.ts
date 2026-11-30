@@ -16,6 +16,11 @@ interface ConceptVisual {
   }[];
 }
 
+interface ExampleGuide {
+  caption: string;
+  steps: { sql: string; label: string; effect: string }[];
+}
+
 interface Lesson {
   id: string;
   title: string;
@@ -25,6 +30,7 @@ interface Lesson {
   explanation: string[];
   example: string;
   visual?: ConceptVisual;
+  exampleGuide?: ExampleGuide;
   questions: Question[];
   challenge?: Question;
 }
@@ -476,6 +482,7 @@ async function getActivityResponse(db: D1Database, user: Identity, course: Cours
     explanation: lesson.explanation,
     example: lesson.example,
     visual: kind === 'lesson' ? visual : undefined,
+    exampleGuide: kind === 'lesson' ? lesson.exampleGuide ?? (sharesExample ? currentLesson?.exampleGuide : undefined) : undefined,
     questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam', kind === 'lesson')),
     challenge: lesson.challenge ? responseQuestion(lesson.challenge, kind !== 'exam') : undefined,
     draft: draft ? { answers: {}, ...JSON.parse(draft.draft), revision: draft.revision } : null,
