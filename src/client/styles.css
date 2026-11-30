@@ -142,6 +142,21 @@ p { line-height: 1.65; }
 .stage-content > p { color: var(--muted); }
 .stage-content > a { justify-self: start; }
 .stage-content p.lesson-paragraph { color: var(--ink); white-space: pre-wrap; }
+.concept-visual { margin: 0; padding: 14px; border: 1px solid #d5dfd1; border-radius: 13px; background: #f0f4eb; }
+.concept-visual figcaption { color: var(--green); font-weight: 750; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.concept-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 24px; margin: 11px 0 0; padding: 0; list-style: none; }
+.concept-step { position: relative; display: grid; align-content: start; gap: 7px; min-width: 0; padding: 9px 10px; border: 1px solid #d4ded0; border-radius: 9px; background: var(--card); }
+.concept-step:not(:last-child)::before, .concept-step:not(:last-child)::after { position: absolute; pointer-events: none; content: ""; }
+.concept-step:not(:last-child)::before { top: 50%; left: calc(100% + 5px); width: 12px; border-top: 1.5px solid #6a836e; }
+.concept-step:not(:last-child)::after { top: calc(50% - 4px); left: calc(100% + 10px); width: 8px; height: 8px; border-top: 1.5px solid #6a836e; border-right: 1.5px solid #6a836e; transform: rotate(45deg); }
+.concept-step-label { color: var(--green); font-size: 12px; font-weight: 800; }
+.concept-step-note { color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.concept-table-scroll { min-width: 0; overflow-x: auto; border-radius: 5px; }
+.concept-table-scroll:focus-visible { outline-offset: -2px; }
+.concept-table { width: 100%; border-collapse: collapse; font: 11px/1.5 var(--mono), var(--sans); white-space: nowrap; }
+.concept-table th, .concept-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.concept-table th { color: var(--green); background: var(--leaf); font-weight: 750; }
+.concept-table .null-cell { color: var(--muted); font-style: italic; }
 .activity-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 9px; border-top: 1px solid var(--line); margin-top: 5px; padding-top: 15px; }
 .activity-actions .primary { margin-left: auto; }
 .exam-note, .notice { margin: 14px 0; border: 1px solid #dce2d5; border-radius: 10px; padding: 12px 13px; color: var(--green); background: var(--leaf); font-size: 13px; }
@@ -286,6 +301,9 @@ p { line-height: 1.65; }
   .card-builder-grid { grid-template-columns: minmax(0, 1fr); }
   .sql-tile, .tile-remove { min-height: 44px; }
   .tile-remove { flex-basis: 44px; }
+  .concept-steps { grid-auto-flow: row; gap: 19px; }
+  .concept-step:not(:last-child)::before { top: calc(100% + 3px); left: 50%; height: 12px; width: 0; border-top: 0; border-left: 1.5px solid #6a836e; }
+  .concept-step:not(:last-child)::after { top: calc(100% + 8px); left: calc(50% - 3px); transform: rotate(135deg); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }

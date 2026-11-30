@@ -45,12 +45,23 @@ export interface LessonSummary {
   status: 'locked' | 'ready' | 'complete'
 }
 
+export interface LessonVisual {
+  caption: string
+  steps: {
+    label: string
+    columns?: string[]
+    rows?: Cell[][]
+    note?: string
+  }[]
+}
+
 export interface Activity extends Omit<LessonSummary, 'status'> {
   version?: string
   seed?: string
   fixtures?: string[]
   kind: 'lesson' | 'exam' | 'review'
   explanation: string[]
+  visual?: LessonVisual
   example: string
   questions: Question[]
   challenge?: Question

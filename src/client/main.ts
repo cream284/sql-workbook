@@ -4,7 +4,7 @@ import { composeSql, isCardAnswerComplete, isCardQuestion, place, placements, re
 import { clearSubmittedLocalDrafts, DraftSession, localActivities } from './drafts'
 import { SqlRunner, sqlRunner } from './sql'
 import { clearPending, sendSubmission, submissionPending } from './submissions'
-import type { Activity, Answer, Bootstrap, LessonSummary, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
+import type { Activity, Answer, Bootstrap, LessonSummary, LessonVisual, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
 
 const chapters = [
   { title: '필요한 행과 열 찾기', level: '입문', symbol: '▤' },
@@ -305,9 +305,27 @@ function lessonIntro(activity: Activity) {
   </section>`
 }
 
+function renderLessonVisual(visual: LessonVisual) {
+  return `<figure class="concept-visual"><figcaption>${escapeHtml(visual.caption)}</figcaption>
+    <ol class="concept-steps" role="list">${visual.steps.map(step => {
+      const columns = step.columns ?? []
+      const rows = step.rows ?? []
+      return `<li class="concept-step">
+        <p class="concept-step-label">${escapeHtml(step.label)}</p>
+        ${columns.length ? `<div class="concept-table-scroll" role="region" tabindex="0" aria-label="${escapeHtml(step.label)} 표">
+          <table class="concept-table"><thead><tr>${columns.map(column => `<th scope="col">${escapeHtml(column)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(row => `<tr>${row.map(cell => cell === null ? '<td class="null-cell">NULL</td>' : `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
+          </table></div>
+          ${step.rows && rows.length === 0 ? '<p class="concept-step-note">결과 0행</p>' : ''}` : ''}
+        ${step.note ? `<p class="concept-step-note">${escapeHtml(step.note)}</p>` : ''}
+      </li>`
+    }).join('')}</ol></figure>`
+}
+
 function lessonConcept(activity: Activity) {
   return `<section class="activity-card stage-content"><h2>개념과 예제</h2>
     ${activity.explanation.map(line => `<p class="lesson-paragraph">${escapeHtml(line)}</p>`).join('')}
+    ${activity.visual ? renderLessonVisual(activity.visual) : ''}
     ${activity.example ? `<div class="sql-panel example-panel"><div class="editor-head"><label>예제 SQL</label><span>SQLite</span></div>
       <pre class="code-example">${escapeHtml(activity.example)}</pre>
       <div class="editor-actions">${running === 'example' ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' : '<button class="button dark small" type="button" data-action="sql" data-id="example">예제 실행 ▷</button>'}</div>

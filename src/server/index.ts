@@ -6,6 +6,16 @@ import {
   type Answer, type ConceptState, type Grade, type Question, type SqlEvidence,
 } from './learning';
 
+interface ConceptVisual {
+  caption: string;
+  steps: {
+    label: string;
+    columns?: string[];
+    rows?: (string | number | null)[][];
+    note?: string;
+  }[];
+}
+
 interface Lesson {
   id: string;
   title: string;
@@ -14,6 +24,7 @@ interface Lesson {
   minutes: number;
   explanation: string[];
   example: string;
+  visual?: ConceptVisual;
   questions: Question[];
   challenge?: Question;
 }
@@ -437,6 +448,9 @@ async function bootstrap(db: D1Database, user: Identity, course: Course, state: 
 
 async function getActivityResponse(db: D1Database, user: Identity, course: Course, activity: Activity) {
   const { lesson, draft, kind } = activity;
+  const currentLesson = active.lessonById.get(lesson.id);
+  const sharesExample = currentLesson?.example === lesson.example && active.course.seed === course.seed;
+  const visual = lesson.visual ?? (sharesExample ? currentLesson?.visual : undefined);
   return json({
     ...publicLesson(lesson),
     version: course.version,
@@ -445,6 +459,7 @@ async function getActivityResponse(db: D1Database, user: Identity, course: Cours
     kind,
     explanation: lesson.explanation,
     example: lesson.example,
+    visual: kind === 'lesson' ? visual : undefined,
     questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam')),
     challenge: lesson.challenge ? responseQuestion(lesson.challenge, kind !== 'exam') : undefined,
     draft: draft ? { answers: {}, ...JSON.parse(draft.draft), revision: draft.revision } : null,

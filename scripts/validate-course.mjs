@@ -98,6 +98,29 @@ function register(questions, question, source, { useCards, optional = false }) {
   questions.set(question.id, question);
 }
 
+function validateConceptVisual(visual, label) {
+  nonempty(visual?.caption, `${label} illustration caption`);
+  assert(Array.isArray(visual.steps) && visual.steps.length >= 2 && visual.steps.length <= 3,
+    `${label} illustration requires two or three steps`);
+  for (const step of visual.steps) {
+    nonempty(step?.label, `${label} illustration step label`);
+    if (step.note !== undefined) nonempty(step.note, `${label} illustration step note`);
+    if (step.columns === undefined && step.rows === undefined) {
+      nonempty(step.note, `${label} text-only illustration step`);
+      continue;
+    }
+    assert(Array.isArray(step.columns) && step.columns.length > 0 && Array.isArray(step.rows),
+      `${label} illustration table requires columns and rows`);
+    for (const column of step.columns) nonempty(column, `${label} illustration column`);
+    for (const row of step.rows) {
+      assert(Array.isArray(row) && row.length === step.columns.length,
+        `${label} illustration rows must match the columns`);
+      assert(row.every(cell => cell === null || typeof cell === "string" || Number.isFinite(cell)),
+        `${label} illustration contains an invalid cell`);
+    }
+  }
+}
+
 function collectQuestions(course) {
   const questions = new Map();
   const requiredConcepts = new Map();
@@ -126,6 +149,7 @@ function collectQuestions(course) {
     nonempty(lesson.summary, `${label} summary`);
     assert(Array.isArray(lesson.explanation), `${label} explanation must be an array`);
     for (const paragraph of lesson.explanation) nonempty(paragraph, `${label} explanation paragraph`);
+    if (lesson.visual !== undefined) validateConceptVisual(lesson.visual, label);
     assert(Array.isArray(lesson.questions), `${label} questions must be an array`);
     for (const question of lesson.questions) register(questions, question, label, { useCards });
     if (lesson.challenge) register(questions, lesson.challenge, `${label} challenge`, { useCards, optional: true });
