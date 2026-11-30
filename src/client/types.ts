@@ -1,0 +1,84 @@
+export type Cell = string | number | null
+export type Stage = 'intro' | 'concept' | 'practice' | 'quiz'
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'local' | 'conflict' | 'error'
+
+export interface Answer {
+  choice?: number
+  sql?: string
+  evidence?: Cell[][][]
+  revealed?: boolean
+}
+
+export interface Question {
+  id: string
+  type: 'choice' | 'sql'
+  prompt: string
+  concept: string
+  options?: string[]
+  ordered?: boolean
+  check?: string
+}
+
+export interface Draft {
+  revision: number
+  answers: Record<string, Answer>
+  stage?: Stage
+  index?: number
+}
+
+export interface LessonSummary {
+  id: string
+  title: string
+  summary: string
+  chapter: number
+  minutes: number
+  status: 'locked' | 'ready' | 'complete'
+}
+
+export interface Activity extends Omit<LessonSummary, 'status'> {
+  kind: 'lesson' | 'exam' | 'review'
+  explanation: string[]
+  example: string
+  questions: Question[]
+  challenge?: Question
+  draft: Draft | null
+  submission?: Submission
+}
+
+export interface Bootstrap {
+  user: { id: string; email: string }
+  version: string
+  seed: string
+  fixtures: string[]
+  lessons: LessonSummary[]
+  dueCount: number
+  today: string
+  streak: number
+  completedCount: number
+  drafts: { id: string; updatedAt: string | number }[]
+}
+
+export interface QuestionResult {
+  id: string
+  correct: boolean
+  concept: string
+  explanation: string
+  answer?: number
+  sql?: string
+}
+
+export interface Submission {
+  activityId: string
+  attemptId: string
+  score: number
+  total: number
+  correctCount: number
+  completed: boolean
+  submittedAt?: string
+  results: QuestionResult[]
+}
+
+export interface SqlResult {
+  columns: string[]
+  rows: Cell[][]
+}

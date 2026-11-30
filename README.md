@@ -1,1 +1,42 @@
-# sql-workbook
+# SQL 워크북
+
+초보자를 위한 30회차 한국어 SQL 학습 앱입니다. 일반 수업은 15분, 종합 실습은 20분이며, 15회차와 30회차에 각각 중간·최종시험을 풉니다. 초대 계정마다 진도와 오답 복습 일정을 따로 저장하고, 수업·복습·시험은 마지막 문제와 답안 초안에서 이어갑니다.
+
+## 로컬 실행
+
+Node.js 22 이상이 필요합니다. 비공개 자료 저장소를 이 프로젝트 옆에 `sql-workbook-private`으로 체크아웃한 상태에서 실행합니다.
+
+```sh
+mkdir -p .private
+cp ../sql-workbook-private/course.json .private/course.json
+npm ci
+npm run validate:course
+npm run check:types
+npm run build
+npm run db:local
+npm run dev
+```
+
+`http://127.0.0.1:8787`에서 로컬 테스트 계정으로 접속합니다. `npm run dev`의 인증 우회는 로컬 주소에서만 활성화됩니다. `npm run validate:course`는 모든 SQL 해답을 각 데이터 세트에 실행하고, 서버 채점에 쓰는 결과를 `.private/expected.json`에 생성합니다.
+
+```sh
+npm test
+WORKBOOK_TEST_URL=http://127.0.0.1:8787 npm test
+npm run build:pages
+```
+
+마지막 명령은 `dist/pages`에 공개 입구만 만듭니다. 학습 앱이 배포된 뒤 `WORKBOOK_APP_URL`을 지정하면 입구에 학습 시작 버튼이 나타납니다.
+
+## 비공개 운영 배포
+
+1. `cream284/sql-workbook-private`을 **비공개** 저장소로 만들고 비공개 자료의 `course.json`을 커밋합니다. 이 저장소의 [배포 워크플로 템플릿](.github/templates/private-deploy.yml)을 비공개 저장소의 `.github/workflows/deploy.yml`에 복사합니다.
+2. Cloudflare에 `sql-workbook` Worker와 `sql-workbook` D1 데이터베이스를 준비합니다. Cloudflare Zero Trust에서 Worker 운영 주소의 전체 트래픽을 Access로 보호합니다. 이메일 일회용 코드와 개별 이메일 허용 정책을 활성화하고 우회 정책을 제거합니다. 먼저 소유자 이메일을 등록합니다. [Cloudflare Workers Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+3. 비공개 저장소의 `production` 환경 변수에 `ACCESS_TEAM_DOMAIN`, `ACCESS_AUDIENCE`, `WORKBOOK_DB_ID`, `WORKBOOK_APP_URL`을 등록합니다. 같은 환경의 시크릿에 `CLOUDFLARE_ACCOUNT_ID`와 `CLOUDFLARE_API_TOKEN`을 등록합니다. 워크플로는 이 공개 저장소의 검토된 커밋 SHA를 입력받아 교재 검증, D1 마이그레이션, Worker 배포를 수행합니다.
+4. 로그인하지 않은 방문자와 미초대 이메일이 차단되는지 확인합니다. 소유자 계정과 두 번째 허용 계정으로 로그인하여 진도·초안이 분리되고, 같은 계정은 다른 기기에서도 이어지는지 확인합니다. 초대를 제거할 때는 Access의 허용 목록과 해당 활성 세션을 함께 정리합니다.
+5. 이 공개 저장소의 Pages 배포 소스를 **GitHub Actions**로 설정하고, 저장소 변수 `WORKBOOK_APP_URL`에 보호된 Worker 주소를 설정합니다. **Publish public entry** 워크플로를 실행합니다. 워크플로는 공개 입구의 HTML, CSS, `.nojekyll`만 배포합니다.
+
+## 학습 데이터
+
+활동 ID는 `1`부터 `30`까지의 회차 및 날짜별 복습을 가리킵니다. 교재·정답·채점 데이터 및 계정·초안·제출 기록은 공개 저장소에 커밋하지 않습니다. 사용자 SQL은 브라우저의 격리된 SQLite에서만 실행됩니다.
+
+교재에 새 버전을 발행할 때는 기존 버전의 `course.json` 본문과 검증으로 생성한 `expected.json`을 새 교재의 `archives` 배열에 `{ "course": …, "expected": … }`로 담습니다. 이전 교재의 `archives`는 중첩시키지 않고 기존 배열 항목을 새 배열로 옮깁니다. 기존 학습자는 이미 시작한 버전에서 이어가고 새 학습자는 새 버전에서 시작합니다.
