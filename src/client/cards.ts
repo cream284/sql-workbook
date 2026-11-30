@@ -150,9 +150,9 @@ export function renderCardBuilder(question: CardQuestion, answer: Answer, option
   </div></div>`
   return `<section class="card-builder" aria-label="SQL 카드 조립">
     <div class="card-builder-head"><strong>${modeTitle[question.mode ?? 'assemble']}</strong><span>${populated} / ${values.length} 슬롯</span></div>
+    ${renderWalkthrough(question, options)}
     ${guidance?.opening ? `<p class="card-guidance">${escape(guidance.opening)}</p>` : ''}
     ${guidance?.example ? renderGuidanceExample(guidance.example, escape) : ''}
-    ${renderWalkthrough(question, options)}
     <p class="card-builder-help">${guidance ? '슬롯을 누른 뒤 그 역할에 맞는 카드를 골라 보세요.' : options.slotFirst ? '카드와 슬롯을 하나씩 고르세요. 배치한 카드를 누르면 옮기거나 교체할 수 있어요.' : '카드를 고른 뒤 놓을 슬롯을 누르세요. 배치한 카드를 고르고 다른 슬롯을 누르면 이동하거나 자리를 바꿉니다.'}</p>
     <div class="card-builder-grid${guidance ? ' guided' : ''}">
       ${guidance ? slotPanel + bankPanel : bankPanel + slotPanel}
