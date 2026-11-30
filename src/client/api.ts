@@ -4,14 +4,24 @@ export class ApiError extends Error {
   }
 }
 
+let learnerId: string | undefined
+
+function scopeChanged(): never {
+  window.location.reload()
+  throw new ApiError(409, '학습 기록이 새로 시작되었습니다. 페이지를 새로고침해 주세요.')
+}
+
 export async function api<T>(path: string, method = 'GET', payload?: unknown, keepalive = false): Promise<T> {
   let response: Response
   try {
     const body = payload === undefined ? undefined : JSON.stringify(payload)
+    const headers = new Headers()
+    if (body) headers.set('Content-Type', 'application/json')
+    if (learnerId) headers.set('X-Workbook-Learner', learnerId)
     response = await fetch('/api' + path, {
       method,
       keepalive: keepalive && (!body || new TextEncoder().encode(body).byteLength < 60000),
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      headers,
       body,
       cache: 'no-store',
       signal: AbortSignal.timeout(10000),
@@ -26,10 +36,20 @@ export async function api<T>(path: string, method = 'GET', payload?: unknown, ke
   }
   const data = await response.json()
   if (!response.ok) {
+    if (response.status === 409 && data && typeof data === 'object' &&
+        'code' in data && data.code === 'learner_scope_changed') scopeChanged()
     const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
       ? data.error
       : '요청을 처리할 수 없습니다.'
     throw new ApiError(response.status, message)
+  }
+  if (path === '/bootstrap' && method === 'GET') {
+    const user = data && typeof data === 'object' && 'user' in data ? data.user : undefined
+    if (!user || typeof user !== 'object' || !('id' in user) || typeof user.id !== 'string') {
+      throw new ApiError(500, '학습 계정을 확인할 수 없습니다.')
+    }
+    if (learnerId && learnerId !== user.id) scopeChanged()
+    learnerId = user.id
   }
   return data as T
 }

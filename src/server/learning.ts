@@ -36,7 +36,11 @@ export interface Question {
   cards?: SqlCard[];
   slots?: CardSlot[];
   mode?: 'assemble' | 'repair' | 'multi';
-  guidance?: { opening: string; slots: string[] };
+  guidance?: {
+    opening: string;
+    slots: string[];
+    example?: { before: string; action: string; after: string };
+  };
   hints?: string[];
   reference?: string[];
   explanation: string;

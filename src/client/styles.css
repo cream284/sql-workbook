@@ -190,6 +190,12 @@ p { line-height: 1.65; }
 .card-builder-head strong { font-size: 14px; }
 .card-builder-head > span { white-space: nowrap; font: 700 11px var(--mono); }
 .card-guidance { margin: 11px 14px 0; padding: 8px 10px; border-left: 3px solid #6b8f72; border-radius: 0 5px 5px 0; background: #edf3e8; color: var(--green); font-size: 13px; }
+.card-guidance-example { margin: 10px 14px 0; }
+.card-guidance-example figcaption { color: var(--green); font-size: 12px; font-weight: 750; }
+.card-guidance-example .concept-steps { margin-top: 6px; }
+.card-guidance-example .concept-step { gap: 4px; padding: 7px 9px; }
+.card-guidance-example .concept-step:nth-child(2) { background: #edf3e8; }
+.card-guidance-example .concept-step-note { color: var(--ink); }
 .card-builder-help { padding: 12px 14px 0; color: var(--muted); font-size: 13px; }
 .card-guidance + .card-builder-help { padding-top: 6px; }
 .card-builder-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: start; gap: 12px; padding: 12px 14px 6px; }
@@ -310,6 +316,7 @@ p { line-height: 1.65; }
   .concept-steps { grid-auto-flow: row; gap: 19px; }
   .concept-step:not(:last-child)::before { top: calc(100% + 3px); left: 50%; height: 12px; width: 0; border-top: 0; border-left: 1.5px solid #6a836e; }
   .concept-step:not(:last-child)::after { top: calc(100% + 8px); left: calc(50% - 3px); transform: rotate(135deg); }
+  .card-guidance-example .concept-step { grid-template-columns: 75px minmax(0, 1fr); align-items: baseline; gap: 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }

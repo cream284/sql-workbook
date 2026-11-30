@@ -31,6 +31,11 @@ function validateCards(question, label) {
     assert(Array.isArray(question.guidance.slots) && question.guidance.slots.length === question.slots.length,
       `${label} guidance must cover every slot`);
     for (const line of question.guidance.slots) nonempty(line, `${label} slot guidance`);
+    if (question.guidance.example !== undefined) {
+      for (const phase of ["before", "action", "after"]) {
+        nonempty(question.guidance.example?.[phase], `${label} worked example ${phase}`);
+      }
+    }
   }
   if (question.reference !== undefined) {
     assert(Array.isArray(question.reference), `${label} reference must be an array`);

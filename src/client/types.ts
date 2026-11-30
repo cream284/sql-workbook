@@ -27,7 +27,11 @@ export interface CardQuestion extends Question {
   mode?: 'assemble' | 'repair' | 'multi'
   cards: { id: string; sql: string; label: string; retired?: boolean }[]
   slots: { label: string; prefix?: string; suffix?: string; initial?: string; stage?: string }[]
-  guidance?: { opening: string; slots: string[] }
+  guidance?: {
+    opening: string
+    slots: string[]
+    example?: { before: string; action: string; after: string }
+  }
 }
 
 export interface Draft {

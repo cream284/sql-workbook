@@ -135,7 +135,7 @@ interface Activity {
 }
 
 class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -187,6 +187,20 @@ async function authenticate(request: Request, env: Env, url: URL): Promise<Ident
   const email = (request.headers.get('X-Local-Learner') ?? env.LOCAL_DEV_EMAIL ?? 'learner@example.test').toLowerCase();
   if (!emailPattern.test(email) || email.length > 254) return null;
   return { id: await digest(`local:${email}`), email };
+}
+
+async function scopeLearner(request: Request, url: URL, db: D1Database, identity: Identity): Promise<Identity> {
+  const resetId = await db.prepare('SELECT reset_id FROM learner_resets WHERE user_id = ?')
+    .bind(identity.id).first<string>('reset_id');
+  const id = resetId === null ? identity.id : await digest(`reset:${identity.id}:${resetId}`);
+  if (request.method === 'GET' && url.pathname === '/api/bootstrap') return { ...identity, id };
+
+  const claimed = request.headers.get('X-Workbook-Learner');
+  const writes = request.method !== 'GET' && request.method !== 'HEAD';
+  if ((claimed !== null && claimed !== id) || (writes && resetId !== null && claimed === null)) {
+    throw new ApiError(409, '학습 기록이 새로 시작되었습니다. 페이지를 새로고침해 주세요.', 'learner_scope_changed');
+  }
+  return { ...identity, id };
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -653,10 +667,13 @@ async function api(request: Request, url: URL, env: Env, user: Identity) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const user = await authenticate(request, env, url);
-    if (!user) return json({ error: '허용된 계정으로 로그인해 주세요.' }, 403);
+    const identity = await authenticate(request, env, url);
+    if (!identity) return json({ error: '허용된 계정으로 로그인해 주세요.' }, 403);
     try {
-      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return await api(request, url, env, user);
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        const user = await scopeLearner(request, url, env.WORKBOOK_DB, identity);
+        return await api(request, url, env, user);
+      }
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: '허용되지 않은 요청입니다.' }, 405);
       const asset = await env.ASSETS.fetch(request);
       const response = new Response(asset.body, asset);
@@ -665,7 +682,7 @@ export default {
       response.headers.set('X-Frame-Options', 'DENY');
       return response;
     } catch (error) {
-      if (error instanceof ApiError) return json({ error: error.message }, error.status);
+      if (error instanceof ApiError) return json({ error: error.message, code: error.code }, error.status);
       console.error(error instanceof Error ? error.name : 'UnexpectedError');
       return json({ error: '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.' }, 500);
     }
