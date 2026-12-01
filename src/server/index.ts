@@ -32,6 +32,7 @@ interface Lesson {
   example: string;
   visual?: ConceptVisual;
   exampleGuide?: ExampleGuide;
+  beginner?: { goal: string; glossary: { sql: string; label: string }[] };
   questions: Question[];
   challenge?: Question;
 }
@@ -345,7 +346,18 @@ function revisionOf(body: Record<string, unknown>, version: string): number {
   return body.revision;
 }
 
-function responseQuestion(question: Question, showHints: boolean, showWalkthrough = false) {
+function hasBeginnerSupport(workbook: Workbook, kind: Activity['kind']): boolean {
+  return workbook === active && workbook.id === '60' && kind === 'lesson';
+}
+
+function responseQuestion(
+  question: Question,
+  { showHints, showWalkthrough, showGuidedOptions }: {
+    showHints: boolean;
+    showWalkthrough?: boolean;
+    showGuidedOptions?: boolean;
+  },
+) {
   return {
     id: question.id,
     concept: question.concept,
@@ -357,6 +369,7 @@ function responseQuestion(question: Question, showHints: boolean, showWalkthroug
     mode: question.mode,
     cards: question.cards?.map(({ id, sql, label, retired }) => ({ id, sql, label, retired })),
     slots: question.slots?.map(({ label, prefix, suffix, initial, stage }) => ({ label, prefix, suffix, initial, stage })),
+    guidedOptions: showGuidedOptions && question.type === 'cards' ? question.guidedOptions : undefined,
     guidance: showHints ? question.guidance : undefined,
     walkthrough: showWalkthrough ? question.walkthrough : undefined,
     hints: showHints ? question.hints : undefined,
@@ -627,6 +640,8 @@ async function getActivityResponse(
   const currentLesson = current?.lessonById.get(lesson.id);
   const sharesExample = currentLesson?.example === lesson.example && current?.course.seed === course.seed;
   const visual = lesson.visual ?? (sharesExample ? currentLesson?.visual : undefined);
+  const showBeginner = hasBeginnerSupport(workbook, kind);
+  const beginner = showBeginner ? lesson.beginner : undefined;
   return json({
     ...publicLesson(lesson),
     version: course.version,
@@ -638,8 +653,16 @@ async function getActivityResponse(
     example: lesson.example,
     visual: kind === 'lesson' ? visual : undefined,
     exampleGuide: kind === 'lesson' ? lesson.exampleGuide ?? (sharesExample ? currentLesson?.exampleGuide : undefined) : undefined,
-    questions: lesson.questions.map(question => responseQuestion(question, kind !== 'exam', kind === 'lesson')),
-    challenge: lesson.challenge ? responseQuestion(lesson.challenge, kind !== 'exam') : undefined,
+    beginner: beginner ? {
+      goal: beginner.goal,
+      glossary: beginner.glossary.map(({ sql, label }) => ({ sql, label })),
+    } : undefined,
+    questions: lesson.questions.map(question => responseQuestion(question, {
+      showHints: kind !== 'exam',
+      showWalkthrough: kind === 'lesson',
+      showGuidedOptions: showBeginner,
+    })),
+    challenge: lesson.challenge ? responseQuestion(lesson.challenge, { showHints: kind !== 'exam' }) : undefined,
     draft: draft ? { answers: {}, ...JSON.parse(draft.draft), revision: draft.revision } : null,
     submission: kind === 'review' ? undefined : await fetchPrior(db, user, course.version, lesson.id),
   });
@@ -737,7 +760,10 @@ async function submit(
     throw new ApiError(400, '각 문제에 답안을 입력해 주세요.');
   }
   const gradedQuestions = questions.filter(question => question !== lesson.challenge || answers[question.id]);
-  const results = gradedQuestions.map(question => gradeQuestion(question, answers[question.id], expected[question.id]));
+  const showBeginner = hasBeginnerSupport(workbook, kind);
+  const results = gradedQuestions.map(question => gradeQuestion(
+    question, answers[question.id], expected[question.id], showBeginner && question !== lesson.challenge,
+  ));
   const qualifiedResults = results.map(result => answers[result.id]?.revealed ? { ...result, correct: false } : result);
   const total = lesson.questions.length;
   const correctCount = results.slice(0, total).filter(result => result.correct).length;
@@ -836,7 +862,10 @@ async function api(request: Request, url: URL, env: Env, identity: Identity) {
     const body = await requestBody(request, url);
     const question = allQuestions(activity.lesson).find(item => item.id === body.questionId);
     if (!question) throw new ApiError(404, '문제를 찾을 수 없습니다.');
-    return json(gradeQuestion(question, parseAnswer(body.answer, question, true), workbook.expected[question.id]));
+    const showOptionFeedback = hasBeginnerSupport(workbook, activity.kind) && question !== activity.lesson.challenge;
+    return json(gradeQuestion(
+      question, parseAnswer(body.answer, question, true), workbook.expected[question.id], showOptionFeedback,
+    ));
   }
   if (method === 'POST' && pathname === '/api/submissions') {
     return submit(db, scope, await requestBody(request, url), now);

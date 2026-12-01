@@ -4,6 +4,12 @@ export type CardSelection =
   | { kind: 'card'; cardId: string; slot?: number }
   | { kind: 'slot'; index: number }
 
+export interface GuidedPractice {
+  slot: number
+  fullBank: boolean
+  hints: Map<number, number>
+}
+
 export const isCardQuestion = (question: Question): question is CardQuestion => question.type === 'cards'
 
 export function placements(question: CardQuestion, answer?: Answer): (string | null)[] {
@@ -65,6 +71,8 @@ interface CardBuilderOptions {
   selected?: CardSelection
   guidance?: CardQuestion['guidance']
   walkthroughCount?: number
+  guidedPractice?: GuidedPractice
+  goal?: string
   slotFirst: boolean
   undoCount: number
   disabled: boolean
@@ -72,6 +80,68 @@ interface CardBuilderOptions {
   schema: string
   output: string
   running: boolean
+}
+
+export function guidedAnswer(question: CardQuestion, index: number) {
+  const step = question.walkthrough?.steps.find(item => item.slot === index)
+  const card = step && question.cards.find(item => item.id === step.cardId && !item.retired)
+  return step && card ? { card, reason: step.reason } : undefined
+}
+
+function renderFocusedSlot(question: CardQuestion, values: (string | null)[], options: CardBuilderOptions, practice: GuidedPractice) {
+  const { escape, disabled, goal } = options
+  const index = practice.slot
+  const slot = question.slots[index]
+  const id = escape(question.id)
+  const candidates = question.guidedOptions?.[index] ?? []
+  const tier = practice.hints.get(index) ?? 0
+  const answer = guidedAnswer(question, index)
+  const isTaken = (cardId: string) => values.some((value, position) => value === cardId && position !== index)
+  const fragments = [answer?.card.sql, answer?.card.label].filter((value): value is string => Boolean(value?.trim()))
+  const safeHint = (value: string | undefined) => value && !fragments.some(fragment =>
+    value.toLocaleLowerCase().includes(fragment.trim().toLocaleLowerCase()))
+  const clue = question.guidance?.slots[index]
+  const opener = question.guidance?.opening
+  const generalClue = safeHint(clue) ? clue : safeHint(opener) ? opener : '문제에서 기대한 결과 중 이 칸이 바꾸는 부분을 떠올려 보세요.'
+  const prefix = slot.prefix?.trim()
+  const placement = prefix && safeHint(prefix) ? ` ${prefix} 뒤에 이어집니다.` :
+    slot.stage && safeHint(slot.stage) ? ` ${slot.stage} 단계에 속합니다.` : ''
+  const purpose = `이 칸에서는 ‘${slot.label}’을 결정합니다.${placement} 카드가 이 역할을 하는지 비교해 보세요.`
+  const current = values[index]
+  const outside = current && !candidates.includes(current) ? question.cards.find(item => item.id === current) : undefined
+  const nextEmpty = values.indexOf(null)
+  const atEnd = index === values.length - 1
+  const canMoveNext = !atEnd || (nextEmpty !== -1 && nextEmpty !== index)
+  const hintLabel = tier === 0 ? '첫 힌트 보기' : tier === 1 ? '이 칸이 하는 일 보기' : '카드와 이유 보기'
+  return `<section class="guided-slot" aria-labelledby="guided-slot-title-${id}">
+    ${goal && safeHint(goal) ? `<p class="guided-slot-goal">${escape(goal)}</p>` : ''}
+    <div class="guided-slot-head"><h3 id="guided-slot-title-${id}" tabindex="-1">${escape(slot.label)}</h3>
+      <span>칸 ${index + 1} / ${values.length}</span></div>
+    ${slot.stage && safeHint(slot.stage) ? `<p class="guided-slot-stage">${escape(slot.stage)}</p>` : ''}
+    ${outside ? `<p class="guided-slot-current">현재 배치 · <code>${escape(outside.sql)}</code></p>` : ''}
+    <div class="guided-options" role="group" aria-label="${escape(slot.label)} 카드 후보">
+      ${candidates.map(cardId => {
+        const card = question.cards.find(item => item.id === cardId && !item.retired)
+        if (!card) return ''
+        const taken = isTaken(card.id)
+        return `<button class="sql-tile guided-option" type="button" data-action="guided-pick" data-id="${id}"
+          data-index="${index}" data-card="${escape(card.id)}" aria-pressed="${current === card.id}"
+          ${disabled || taken ? 'disabled' : ''}>${renderTile(card, escape)}
+          ${taken ? '<span class="tile-explanation">다른 칸에 놓였어요</span>' : ''}</button>`
+      }).join('')}
+    </div>
+    ${candidates.some(isTaken) ? '<p class="guided-slot-stage">이미 놓은 카드는 앞 칸에서 바꾸거나 전체 카드 모음에서 옮길 수 있어요.</p>' : ''}
+    ${tier ? `<div class="guided-hint" data-tier="${tier}" id="guided-hint-${id}" tabindex="-1">
+      <strong>${tier === 1 ? '생각 단서' : tier === 2 ? '이 칸이 하는 일' : '카드와 이유'}</strong>
+      <p>${tier === 1 ? escape(generalClue) : tier === 2 ? escape(purpose) :
+        answer ? `<code>${escape(answer.card.sql)}</code> · ${escape(answer.reason)}` : ''}</p></div>` : ''}
+    <div class="guided-slot-nav">
+      <button class="button secondary small" type="button" data-action="guided-prev" data-id="${id}" ${index === 0 || disabled ? 'disabled' : ''}>이전 칸</button>
+      ${tier < (answer ? 3 : 2) ? `<button class="button secondary small" type="button" data-action="guided-hint" data-id="${id}" ${disabled ? 'disabled' : ''}>${hintLabel}</button>` : ''}
+      ${canMoveNext ? `<button class="button primary small" type="button" data-action="guided-next" data-id="${id}"
+        ${!current || disabled ? 'disabled' : ''}>${atEnd ? '빈 칸으로 이동' : '다음 칸'}</button>` : ''}
+    </div>
+  </section>`
 }
 
 function renderWalkthrough(question: CardQuestion, options: CardBuilderOptions) {
@@ -108,7 +178,7 @@ function renderWalkthrough(question: CardQuestion, options: CardBuilderOptions) 
 }
 
 export function renderCardBuilder(question: CardQuestion, answer: Answer, options: CardBuilderOptions) {
-  const { selected, guidance, disabled, escape, running } = options
+  const { selected, guidance, guidedPractice, disabled, escape, running } = options
   const values = placements(question, answer)
   const populated = values.filter(id => id !== null).length
   const bank = new Map(question.cards.map(card => [card.id, card]))
@@ -150,7 +220,12 @@ export function renderCardBuilder(question: CardQuestion, answer: Answer, option
   </div></div>`
   return `<section class="card-builder" aria-label="SQL 카드 조립">
     <div class="card-builder-head"><strong>${modeTitle[question.mode ?? 'assemble']}</strong><span>${populated} / ${values.length} 슬롯</span></div>
-    ${renderWalkthrough(question, options)}
+    ${guidedPractice ? `<div class="guided-mode"><button class="text-button" type="button" data-action="guided-toggle-bank"
+      data-id="${id}" aria-pressed="${guidedPractice.fullBank}" ${disabled ? 'disabled' : ''}>${guidedPractice.fullBank ? '한 칸씩 보기' : '전체 카드 모음 보기'}</button></div>` : ''}
+    ${guidedPractice && !guidedPractice.fullBank
+      ? `${renderFocusedSlot(question, values, options, guidedPractice)}
+         ${options.undoCount ? `<div class="guided-undo"><button class="button secondary small" type="button" data-action="undo-card" data-id="${id}" ${disabled ? 'disabled' : ''}>되돌리기</button></div>` : ''}`
+      : `${guidedPractice ? '' : renderWalkthrough(question, options)}
     ${guidance?.opening ? `<p class="card-guidance">${escape(guidance.opening)}</p>` : ''}
     ${guidance?.example ? renderGuidanceExample(guidance.example, escape) : ''}
     <p class="card-builder-help">${guidance ? '슬롯을 누른 뒤 그 역할에 맞는 카드를 골라 보세요.' : options.slotFirst ? '카드와 슬롯을 하나씩 고르세요. 배치한 카드를 누르면 옮기거나 교체할 수 있어요.' : '카드를 고른 뒤 놓을 슬롯을 누르세요. 배치한 카드를 고르고 다른 슬롯을 누르면 이동하거나 자리를 바꿉니다.'}</p>
@@ -162,12 +237,12 @@ export function renderCardBuilder(question: CardQuestion, answer: Answer, option
       ${selected ? `<button class="text-button small" type="button" data-action="clear-card" data-id="${id}">선택 취소</button>` : ''}
       <button class="button secondary small" type="button" data-action="undo-card" data-id="${id}"
         ${!options.undoCount || disabled ? 'disabled' : ''}>되돌리기</button>
-    </div>
+    </div>`}
     <div class="card-query"><div class="editor-head"><span>구성한 SQL</span><span>SQLite</span></div>
       <pre class="code-example">${escape(composeSql(question, values, true))}</pre></div>
     <div class="editor-actions">
       ${running ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' :
-        `<button class="button dark small" type="button" data-action="sql" data-id="${id}" ${disabled ? 'disabled' : ''}>SQL 실행 <span aria-hidden="true">▷</span></button>`}
+        `<button class="button dark small" type="button" data-action="sql" data-id="${id}" ${disabled || (guidedPractice && populated < values.length) ? 'disabled' : ''}>SQL 실행 <span aria-hidden="true">▷</span></button>`}
     </div>
     ${options.schema}
     <div class="sql-results" aria-live="polite">${options.output}</div>

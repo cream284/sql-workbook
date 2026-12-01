@@ -1,0 +1,93 @@
+.beginner-demo { min-width: 0; }
+.beginner-demo .beginner-demo-goal {
+  padding: 10px 12px;
+  border-left: 3px solid #81a086;
+  border-radius: 0 8px 8px 0;
+  background: var(--leaf);
+  color: var(--green);
+  overflow-wrap: anywhere;
+}
+.beginner-demo-goal strong { margin-right: 5px; }
+.beginner-demo-progress {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.beginner-demo-progress li {
+  padding: 8px 6px;
+  text-align: center;
+  color: var(--muted);
+  border-bottom: 2px solid var(--line);
+}
+.beginner-demo-progress [aria-current="step"] {
+  color: var(--green);
+  background: var(--leaf);
+  border-bottom-color: var(--green);
+  border-radius: 7px 7px 0 0;
+}
+.beginner-demo-phase { display: grid; gap: 10px; min-width: 0; }
+.beginner-demo-phase h3 { margin: 0; color: var(--green); font-size: 17px; }
+.beginner-demo-phase h4 { margin: 0; color: var(--green); font-size: 14px; }
+.beginner-demo-phase > p, .beginner-sample p, .beginner-notes p {
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.beginner-sample {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.beginner-sample figcaption { color: var(--green); font-weight: 750; font-size: 13px; }
+.beginner-sql-parts { display: grid; gap: 6px; margin: 0; }
+.beginner-sql-parts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 9px;
+  align-items: center;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.beginner-sql-parts code, .beginner-glossary code {
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--leaf);
+  color: var(--green);
+  white-space: pre-wrap;
+}
+.beginner-sql-parts dd, .beginner-glossary dd { margin: 0; }
+.beginner-sql-parts strong { display: block; margin-bottom: 1px; color: var(--green); }
+.beginner-notes summary {
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.beginner-notes p + p { margin-top: 5px; }
+.beginner-glossary { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 5px 0 8px; font-size: 12px; }
+.beginner-glossary > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; }
+.beginner-demo-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.beginner-demo-result { min-width: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.beginner-demo-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+.beginner-demo-actions .primary { margin-inline-start: auto; }
+@media(max-width: 520px) {
+  .beginner-sql-parts > div { grid-template-columns: 1fr; gap: 4px; }
+  .beginner-demo-tools .button.small { min-height: 44px; }
+}

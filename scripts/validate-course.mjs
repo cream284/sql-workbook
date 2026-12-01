@@ -178,7 +178,50 @@ function validateExampleGuide(guide, example, label) {
   }
 }
 
-function collectQuestions(course, plan) {
+function validateBeginnerLesson(lesson, label) {
+  const { beginner } = lesson;
+  nonempty(beginner?.goal, `${label} beginner goal`);
+  assert(Array.isArray(beginner.glossary) && beginner.glossary.length >= 1 && beginner.glossary.length <= 4,
+    `${label} needs one to four glossary terms`);
+  const terms = new Set();
+  for (const term of beginner.glossary) {
+    nonempty(term?.sql, `${label} glossary SQL term`);
+    nonempty(term?.label, `${label} glossary meaning`);
+    const normalized = term.sql.trim().toLowerCase();
+    assert(!terms.has(normalized), `${label} repeats a glossary term`);
+    terms.add(normalized);
+  }
+
+  const normalizeSql = sql => sql.trim().replace(/;+$/, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const demo = normalizeSql(lesson.example);
+  for (const question of lesson.questions) {
+    const item = `${label}, question ${question.id}`;
+    if (question.type === "cards") {
+      assert.notEqual(normalizeSql(question.sql), demo, `${item} repeats the lesson's executable example`);
+      assert(Array.isArray(question.guidedOptions) && question.guidedOptions.length === question.slots.length,
+        `${item} guided choices must cover every slot`);
+      const available = new Set(question.cards.filter(card => !card.retired).map(card => card.id));
+      for (const [index, options] of question.guidedOptions.entries()) {
+        assert(Array.isArray(options) && options.length >= 2 && options.length <= 4,
+          `${item} slot ${index + 1} needs two to four guided choices`);
+        assert(new Set(options).size === options.length && options.every(id => available.has(id)),
+          `${item} slot ${index + 1} has a duplicate, missing, or retired guided choice`);
+        assert(options.includes(question.solutionCards[index]),
+          `${item} slot ${index + 1} excludes the canonical card`);
+      }
+    }
+    if (question.type === "choice" && question.optionFeedback !== undefined) {
+      assert(Array.isArray(question.optionFeedback) && question.optionFeedback.length === question.options.length,
+        `${item} feedback must align with its choices`);
+      for (const [index, feedback] of question.optionFeedback.entries()) {
+        if (index === question.answer) assert.equal(typeof feedback, "string", `${item} correct-option feedback`);
+        else nonempty(feedback, `${item} choice ${index + 1} explanation`);
+      }
+    }
+  }
+}
+
+function collectQuestions(course, plan, requireBeginner) {
   const questions = new Map();
   const requiredConcepts = new Map();
   const reviewVariants = new Map();
@@ -242,6 +285,7 @@ function collectQuestions(course, plan) {
     }
     assert(queryCount > 0 && lesson.questions.some(question => question.type === "choice"),
       `${label} needs both a practice query and a reasoning question`);
+    if (requireBeginner) validateBeginnerLesson(lesson, label);
     for (const question of lesson.questions) {
       for (const concept of [question.concept, ...(question.covers ?? [])]) {
         if (!requiredConcepts.has(concept)) requiredConcepts.set(concept, day);
@@ -312,10 +356,10 @@ function readLastResult(database, script) {
   return result;
 }
 
-function compile(course) {
+function compile(course, requireBeginner = false) {
   assert(["1", "2", "3"].includes(course.version), "Unsupported course version");
   const plan = course.version === "3" ? expandedPlan : standardPlan;
-  const { questions, requiredConcepts } = collectQuestions(course, plan);
+  const { questions, requiredConcepts } = collectQuestions(course, plan, requireBeginner);
   const expected = Object.create(null);
 
   for (const [index, fixture] of course.fixtures.entries()) {
@@ -385,7 +429,7 @@ function validateLegacyCoverage(course, archive) {
   }
 }
 
-const { expected, questionCount, conceptCount } = compile(course);
+const { expected, questionCount, conceptCount } = compile(course, course.version === "3");
 const versions = new Set([course.version]);
 if (course.archives !== undefined) {
   assert(Array.isArray(course.archives), "Course archives must be an array");

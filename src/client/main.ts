@@ -1,10 +1,11 @@
 import './styles.css'
 import { api, ApiError } from './api'
-import { type CardSelection, composeSql, isCardAnswerComplete, isCardQuestion, place, placements, renderCardBuilder } from './cards'
+import { renderBeginnerDemo } from './beginner-demo'
+import { type CardSelection, type GuidedPractice, composeSql, guidedAnswer, isCardAnswerComplete, isCardQuestion, place, placements, renderCardBuilder } from './cards'
 import { clearSubmittedLocalDrafts, DraftSession, localActivities } from './drafts'
 import { SqlRunner, sqlRunner } from './sql'
 import { clearPending, sendSubmission, submissionPending } from './submissions'
-import type { Activity, Answer, Bootstrap, CourseId, LessonSummary, LessonVisual, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
+import type { Activity, Answer, Bootstrap, CardQuestion, CourseId, LessonSummary, LessonVisual, Question, QuestionResult, SqlResult, Stage, Submission } from './types'
 
 const legacyChapters = [
   { title: '필요한 행과 열 찾기', level: '입문', symbol: '▤' },
@@ -64,7 +65,12 @@ let schemaRequest: Promise<SqlResult> | undefined
 let schemaVersion: string | undefined
 let exampleGuideIndex = 0
 let revisitingConcept = false
+let beginnerDemoStep = 0
+let beginnerDemoSqlOpen = false
+let beginnerDemoFullResult = false
+let beginnerDemoFromQuiz = false
 const selectedCards = new Map<string, CardSelection>()
+const guidedPractices = new Map<string, GuidedPractice>()
 const undoCards = new Map<string, (string | null)[][]>()
 const shownHints = new Map<string, number>()
 const shownWalkthroughSteps = new Map<string, number>()
@@ -93,6 +99,14 @@ const done = (question: Question, answers: Record<string, Answer>) => {
 const activityVersion = (activity = active?.activity) => activity?.version ?? bootstrap?.version ?? ''
 const activitySeed = () => active?.activity.seed ?? bootstrap?.seed ?? ''
 const activityFixtures = () => active?.activity.fixtures ?? bootstrap?.fixtures ?? []
+const showsBeginnerDemo = (activity: Activity) => bootstrap?.courseId === '60' && activity.kind === 'lesson' && !!activity.beginner
+
+function resetBeginnerDemo() {
+  beginnerDemoStep = 0
+  beginnerDemoSqlOpen = false
+  beginnerDemoFullResult = false
+  beginnerDemoFromQuiz = false
+}
 
 function nav() {
   const route = currentRoute()
@@ -252,17 +266,18 @@ function renderHistory() {
   </main>`
 }
 
-function resultTable(result: SqlResult) {
+function resultTable(result: SqlResult, limit?: number) {
   if (!result.columns.length) return '<p class="result-empty">실행을 완료했습니다.</p>'
+  const rows = result.rows.slice(0, limit)
   return `<div class="result-scroll"><table class="result-table"><thead><tr>${result.columns.map(column => `<th scope="col">${escapeHtml(column)}</th>`).join('')}</tr></thead>
-    <tbody>${result.rows.map(row => `<tr>${row.map(cell => cell === null ? '<td class="null-cell">NULL</td>' : `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    <p class="result-count">결과 ${result.rows.length}행</p>`
+    <tbody>${rows.map(row => `<tr>${row.map(cell => cell === null ? '<td class="null-cell">NULL</td>' : `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="result-count">결과 ${result.rows.length}행${rows.length < result.rows.length ? ` · 앞 ${rows.length}행 표시` : ''}</p>`
 }
 
-function sqlOutput(id: string) {
+function sqlOutput(id: string, limit?: number) {
   const value = output[id]
   if (running === id) return '<p class="result-empty" role="status">SQL을 실행하는 중입니다.</p>'
-  if (value?.result) return resultTable(value.result)
+  if (value?.result) return resultTable(value.result, limit)
   if (value?.error) return `<p class="result-empty sql-error" role="alert">${escapeHtml(value.error)}</p>`
   return '<p class="result-empty">실행 결과가 여기에 표시됩니다.</p>'
 }
@@ -289,8 +304,8 @@ function renderSchema(result: SqlResult) {
   return result.rows.map(row => `<section><strong>${escapeHtml(row[0])}</strong><pre class="code-example">${escapeHtml(row[1])}</pre></section>`).join('')
 }
 
-function questionSupport(question: Question) {
-  const hints = question.hints ?? []
+function questionSupport(question: Question, showHints = true) {
+  const hints = showHints ? question.hints ?? [] : []
   const reference = question.reference ?? []
   const count = shownHints.get(question.id) ?? 0
   const id = escapeHtml(question.id)
@@ -307,10 +322,14 @@ function questionSupport(question: Question) {
 
 function questionContent(question: Question, showFeedback: boolean, practice = false) {
   const answer = active?.data.answers[question.id] ?? {}
-  const builder = isCardQuestion(question) ? renderCardBuilder(question, answer, {
+  const isCard = isCardQuestion(question)
+  const guidedPractice = practice && isCard ? guidedPracticeFor(question) : undefined
+  const builder = isCard ? renderCardBuilder(question, answer, {
     selected: selectedCards.get(question.id),
     guidance: showFeedback ? question.guidance : undefined,
-    walkthroughCount: practice ? (shownWalkthroughSteps.get(question.id) ?? 0) : undefined,
+    walkthroughCount: practice && !guidedPractice ? (shownWalkthroughSteps.get(question.id) ?? 0) : undefined,
+    guidedPractice,
+    goal: guidedPractice ? active?.activity.beginner?.goal : undefined,
     slotFirst: showFeedback,
     undoCount: undoCards.get(question.id)?.length ?? 0,
     disabled: !canAnswer(),
@@ -323,17 +342,20 @@ function questionContent(question: Question, showFeedback: boolean, practice = f
     ${question.type === 'choice' ? `<div class="choice-list">
       ${(question.options ?? []).map((option, index) => `<label class="choice"><input type="radio" name="${escapeHtml(question.id)}" data-choice="${escapeHtml(question.id)}" value="${index}" ${index === answer.choice ? 'checked' : ''}><span class="choice-letter" aria-hidden="true">${choiceName(index)}</span><span>${escapeHtml(option)}</span></label>`).join('')}
     </div>` : builder || sqlPanel(question, answer)}
-    ${showFeedback ? questionSupport(question) : question.type === 'choice' ? schemaPanel(question.id) : ''}
+    ${showFeedback ? questionSupport(question, !guidedPractice) : question.type === 'choice' ? schemaPanel(question.id) : ''}
     ${showFeedback ? `<div class="feedback-section"><button class="button secondary small" type="button" data-action="feedback" data-id="${escapeHtml(question.id)}" ${busy ? 'disabled' : ''}>답 확인</button>
-      <div id="feedback-${escapeHtml(question.id)}" aria-live="polite">${feedback[question.id] ? renderFeedback(feedback[question.id]) : ''}</div></div>` : ''}
+      <div id="feedback-${escapeHtml(question.id)}" aria-live="polite">${feedback[question.id] ? renderFeedback(feedback[question.id], question.type === 'choice' && Boolean(active?.activity.beginner) && active?.data.stage === 'quiz') : ''}</div></div>` : ''}
   </fieldset>`
 }
 
-function renderFeedback(result: QuestionResult) {
+function renderFeedback(result: QuestionResult, canRevisitDemo = false) {
   return `<div class="answer-feedback ${result.correct ? 'correct' : 'incorrect'}">
-    <strong>${result.correct ? '정답이에요' : '다시 확인해 보세요'}</strong><p>${escapeHtml(result.explanation)}</p>
+    <strong>${result.correct ? '정답이에요' : '다시 확인해 보세요'}</strong>
+    ${result.misconception ? `<p>${escapeHtml(result.misconception)}</p>` : ''}
+    <p>${escapeHtml(result.explanation)}</p>
     ${!result.correct && result.answer != null ? `<p>정답 · ${choiceName(result.answer)}</p>` : ''}
     ${!result.correct && result.sql ? `<pre class="code-example">${escapeHtml(result.sql)}</pre>` : ''}
+    ${!result.correct && canRevisitDemo ? '<button class="button secondary small" type="button" data-action="beginner-demo-restart">시범 다시 보기</button>' : ''}
   </div>`
 }
 
@@ -359,6 +381,13 @@ function renderOutcome(activity: Activity, submission: Submission) {
 function lessonIntro(activity: Activity) {
   const due = bootstrap?.dueCount ?? 0
   const first = activity.id === '1'
+  if (showsBeginnerDemo(activity)) {
+    return `<section class="activity-card stage-content"><h2>오늘 할 일</h2>
+      <p>${escapeHtml(activity.beginner?.goal)}</p>
+      ${due && !first ? '<a class="button secondary" href="#study/review">오늘의 복습 풀기</a>' : ''}
+      <div class="activity-actions"><button class="button primary" type="button" data-action="stage" data-stage="concept">개념과 예제 보기 <span aria-hidden="true">→</span></button></div>
+    </section>`
+  }
   return `<section class="activity-card stage-content"><h2>${first ? '첫 쿼리 전에 생각해 보기' : '지난 내용 떠올리기'}</h2>
     <p>${first ? '상품 목록에서 이름만 보고 싶다면, 표의 어느 부분을 꺼내야 할까요? 떠오르는 답을 생각한 뒤 첫 예제로 확인해 보세요.' :
       due ? '예정된 복습 문제를 먼저 풀면, 지금 수업에 앞서 지난 개념을 떠올릴 수 있어요.' : '이전 회차에서 가장 최근에 배운 SQL을 한 줄 떠올려 보세요.'}</p>
@@ -398,13 +427,13 @@ function renderExampleEffect(step: NonNullable<Activity['exampleGuide']>['steps'
     <p>${escapeHtml(step.effect)}</p>`
 }
 
-function renderLessonExample(activity: Activity) {
+function renderLessonExample(activity: Activity, showExecution = true) {
   const guide = activity.exampleGuide
   const selected = guide?.steps[exampleGuideIndex]
   const panel = `<div class="sql-panel example-panel"><div class="editor-head"><label>예제 SQL</label><span>SQLite</span></div>
     <pre id="example-sql-code" class="code-example"><code>${renderExampleCode(activity.example, selected?.sql)}</code></pre>
-    <div class="editor-actions">${running === 'example' ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' : '<button class="button dark small" type="button" data-action="sql" data-id="example">예제 실행 ▷</button>'}</div>
-    <div class="sql-results" aria-live="polite">${sqlOutput('example')}</div></div>`
+    ${showExecution ? `<div class="editor-actions">${running === 'example' ? '<button class="button secondary small" type="button" data-action="cancel-sql">실행 중단</button>' : '<button class="button dark small" type="button" data-action="sql" data-id="example">예제 실행 ▷</button>'}</div>
+    <div class="sql-results" aria-live="polite">${sqlOutput('example')}</div>` : ''}</div>`
   if (!guide || !selected) return panel
 
   return `<figure class="example-guide"><figcaption>${escapeHtml(guide.caption)}</figcaption>
@@ -424,6 +453,20 @@ function renderLessonExample(activity: Activity) {
 }
 
 function lessonConcept(activity: Activity, readOnly = false) {
+  if (showsBeginnerDemo(activity)) {
+    return renderBeginnerDemo(activity, {
+      step: beginnerDemoStep,
+      readOnly,
+      fromQuiz: beginnerDemoFromQuiz,
+      sqlOpen: beginnerDemoSqlOpen,
+      fullResult: beginnerDemoFullResult,
+      canExpandResult: (output.example?.result?.rows.length ?? 0) > 5,
+      running: running === 'example',
+      escape: escapeHtml,
+      result: () => sqlOutput('example', beginnerDemoFullResult ? undefined : 5),
+      example: () => renderLessonExample(activity, false),
+    })
+  }
   return `<section class="activity-card stage-content"><h2>개념과 예제</h2>
     ${activity.explanation.map(line => `<p class="lesson-paragraph">${escapeHtml(line)}</p>`).join('')}
     ${activity.visual ? renderLessonVisual(activity.visual) : ''}
@@ -630,7 +673,9 @@ async function navigate() {
   schemaOpen = false
   exampleGuideIndex = 0
   revisitingConcept = false
+  resetBeginnerDemo()
   selectedCards.clear()
+  guidedPractices.clear()
   undoCards.clear()
   shownHints.clear()
   shownWalkthroughSteps.clear()
@@ -764,6 +809,59 @@ function getQuestion(id: string) {
     (active?.activity.challenge?.id === id ? active.activity.challenge : undefined)
 }
 
+function guidedPracticeFor(question: CardQuestion) {
+  const session = active
+  if (bootstrap?.courseId !== '60' || !session || session.activity.kind !== 'lesson' ||
+      session.data.stage !== 'practice' || !question.slots.length ||
+      question.guidedOptions?.length !== question.slots.length) return undefined
+  const current = lessonPracticeQuestions(session.activity)[currentPracticeIndex(session)]
+  if (current?.id !== question.id) return undefined
+  const previous = guidedPractices.get(question.id)
+  if (previous) return previous
+  const values = placements(question, session.data.answers[question.id])
+  const firstEmpty = values.indexOf(null)
+  const initial: GuidedPractice = {
+    slot: firstEmpty === -1 ? values.length - 1 : firstEmpty,
+    fullBank: false,
+    hints: new Map(),
+  }
+  guidedPractices.set(question.id, initial)
+  return initial
+}
+
+function editGuidedPractice(action: string, id: string) {
+  const session = active
+  const question = getQuestion(id)
+  if (!canAnswer() || !session || !question || !isCardQuestion(question) || running) return
+  const practice = guidedPracticeFor(question)
+  if (!practice) return
+  const values = placements(question, session.data.answers[id])
+  if (action === 'guided-toggle-bank') {
+    practice.fullBank = !practice.fullBank
+    selectedCards.delete(id)
+    render()
+    root.querySelector<HTMLElement>('[data-action="guided-toggle-bank"]')?.focus({ preventScroll: true })
+    return
+  }
+  if (practice.fullBank) return
+  if (action === 'guided-next' && values[practice.slot]) {
+    const next = practice.slot + 1 < values.length ? practice.slot + 1 : values.indexOf(null)
+    if (next >= 0) practice.slot = next
+  }
+  if (action === 'guided-prev' && practice.slot > 0) practice.slot -= 1
+  if (action === 'guided-hint') {
+    const maxTier = guidedAnswer(question, practice.slot) ? 3 : 2
+    const nextTier = (practice.hints.get(practice.slot) ?? 0) + 1
+    if (nextTier > maxTier) return
+    practice.hints.set(practice.slot, nextTier)
+    if (nextTier === 3) updateAnswer(id, { cards: values, revealed: true })
+  }
+  render()
+  const focused = document.getElementById((action === 'guided-hint' ? 'guided-hint-' : 'guided-slot-title-') + id)
+  focused?.focus({ preventScroll: true })
+  focused?.scrollIntoView({ block: 'nearest' })
+}
+
 function revealWalkthrough(id: string) {
   const session = active
   if (!session || !canAnswer() || session.activity.kind !== 'lesson' || session.data.stage !== 'practice') return
@@ -791,7 +889,14 @@ function editCards(action: string, id: string, rawIndex?: string, cardId?: strin
   let next = values
   let focusIndex = index
 
-  if (action === 'pick-card' && cardId && !values.includes(cardId) && question.cards.some(card => card.id === cardId)) {
+  if (action === 'guided-pick') {
+    const guided = guidedPracticeFor(question)
+    if (!guided || guided.fullBank || index !== guided.slot || !cardId ||
+        !question.guidedOptions?.[index]?.includes(cardId) ||
+        !question.cards.some(card => card.id === cardId && !card.retired) ||
+        values.some((value, position) => value === cardId && position !== index)) return
+    next = place(values, cardId, index)
+  } else if (action === 'pick-card' && cardId && !values.includes(cardId) && question.cards.some(card => card.id === cardId)) {
     const target = selected?.kind === 'slot' ? selected.index : selected?.slot
     if (slotFirst && target !== undefined) {
       next = place(values, cardId, target)
@@ -844,6 +949,17 @@ function editCards(action: string, id: string, rawIndex?: string, cardId?: strin
     delete output[id]
   }
   render()
+  if (action === 'guided-pick' && cardId) {
+    root.querySelector<HTMLElement>(`[data-action="guided-pick"][data-id="${CSS.escape(id)}"][data-card="${CSS.escape(cardId)}"]`)?.focus({ preventScroll: true })
+    return
+  }
+  if (action === 'undo-card') {
+    const guidedHeading = document.getElementById('guided-slot-title-' + id)
+    if (guidedHeading) {
+      guidedHeading.focus()
+      return
+    }
+  }
   const nextSelection = selectedCards.get(id)
   if (action === 'place-card' && nextSelection?.kind === 'slot') {
     const firstCard = root.querySelector<HTMLElement>(`[data-action="pick-card"][data-id="${CSS.escape(id)}"]`)
@@ -889,7 +1005,9 @@ async function run(id: string) {
     return
   }
   running = id
+  const demoHasFocus = id === 'example' && !!document.activeElement?.closest('.beginner-demo')
   render()
+  if (demoHasFocus) document.getElementById('beginner-demo-heading')?.focus({ preventScroll: true })
   try {
     const result = await sqlRunner.run(activitySeed(), sql, question?.check)
     if (session === active) output[id] = { result }
@@ -898,7 +1016,9 @@ async function run(id: string) {
   } finally {
     if (session === active && running === id) {
       running = ''
+      const keepDemoFocus = id === 'example' && document.activeElement?.id === 'beginner-demo-heading'
       render()
+      if (keepDemoFocus) document.getElementById('beginner-demo-heading')?.focus({ preventScroll: true })
     }
   }
 }
@@ -1067,10 +1187,41 @@ root.addEventListener('click', event => {
   if ((action === 'revisit-concept' || action === 'return-outcome') &&
       active?.activity.kind === 'lesson' && active.activity.submission) {
     revisitingConcept = action === 'revisit-concept'
+    if (revisitingConcept && showsBeginnerDemo(active.activity)) resetBeginnerDemo()
     render()
     const heading = root.querySelector<HTMLElement>(revisitingConcept ? '.stage-content h2' : '.outcome-head h2')
     heading?.setAttribute('tabindex', '-1')
     heading?.focus()
+  }
+  if (action === 'beginner-demo-restart' && canAnswer() && active?.data.stage === 'quiz' && showsBeginnerDemo(active.activity)) {
+    resetBeginnerDemo()
+    beginnerDemoFromQuiz = true
+    active.update({ stage: 'concept' })
+    render()
+    document.getElementById('beginner-demo-heading')?.focus()
+  }
+  if (action === 'beginner-demo-return-quiz' && canAnswer() && beginnerDemoFromQuiz && active?.data.stage === 'concept') {
+    beginnerDemoFromQuiz = false
+    active.update({ stage: 'quiz' })
+    render()
+    const heading = root.querySelector<HTMLElement>('.stage-content h2')
+    heading?.setAttribute('tabindex', '-1')
+    heading?.focus()
+  }
+  if (action === 'beginner-demo-step' && active && showsBeginnerDemo(active.activity) && target.closest('.beginner-demo')) {
+    const nextStep = Number(index)
+    if (Number.isInteger(nextStep) && nextStep >= 0 && nextStep <= 2) {
+      beginnerDemoStep = nextStep
+      if (nextStep === 2 && !running && !output.example?.result && active.activity.example.trim()) void run('example')
+      else render()
+      document.getElementById('beginner-demo-heading')?.focus()
+    }
+  }
+  if ((action === 'beginner-example-sql' || action === 'beginner-example-rows') && target.closest('.beginner-demo')) {
+    if (action === 'beginner-example-sql') beginnerDemoSqlOpen = !beginnerDemoSqlOpen
+    else beginnerDemoFullResult = !beginnerDemoFullResult
+    render()
+    root.querySelector<HTMLElement>(`[data-action="${action}"]`)?.focus({ preventScroll: true })
   }
   if (action === 'example-guide-step' && active && (active.data.stage === 'concept' || revisitingConcept)) {
     const selected = Number(index)
@@ -1100,10 +1251,14 @@ root.addEventListener('click', event => {
     }
   }
   if (action === 'walkthrough-next' && id) revealWalkthrough(id)
+  if (id && action && ['guided-toggle-bank', 'guided-next', 'guided-prev', 'guided-hint'].includes(action)) {
+    message = ''
+    editGuidedPractice(action, id)
+  }
   if (action === 'walkthrough-slot' && id && index !== undefined) {
     root.querySelector<HTMLElement>(`[data-action="place-card"][data-id="${CSS.escape(id)}"][data-index="${CSS.escape(index)}"]`)?.focus()
   }
-  if (id && action && ['pick-card', 'place-card', 'remove-card', 'undo-card', 'clear-card'].includes(action)) {
+  if (id && action && ['guided-pick', 'pick-card', 'place-card', 'remove-card', 'undo-card', 'clear-card'].includes(action)) {
     message = ''
     editCards(action, id, index, card)
   }

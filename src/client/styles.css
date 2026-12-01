@@ -220,6 +220,24 @@ p { line-height: 1.65; }
 .card-builder-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; background: var(--leaf); color: var(--green); padding: 12px 14px; }
 .card-builder-head strong { font-size: 14px; }
 .card-builder-head > span { white-space: nowrap; font: 700 11px var(--mono); }
+.guided-mode { display: flex; justify-content: flex-end; padding: 3px 14px 0; }
+.guided-mode button { min-height: 40px; color: var(--green); font-size: 12px; }
+.guided-slot { display: grid; gap: 7px; min-width: 0; margin: 0 14px 11px; padding: 12px; border: 1px solid #b2c6ad; border-radius: 9px; background: #eff4eb; }
+.guided-slot-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
+.guided-slot-head h3 { margin: 0; color: var(--green); font-size: 17px; overflow-wrap: anywhere; }
+.guided-slot-head > span { flex-shrink: 0; color: var(--muted); font: 700 11px var(--mono), var(--sans); }
+.guided-slot-goal, .guided-slot-stage, .guided-slot-current { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.guided-slot-goal { padding-bottom: 5px; border-bottom: 1px solid #d5e1d2; }
+.guided-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; min-width: 0; }
+.guided-options .sql-tile { width: 100%; min-height: 49px; min-width: 0; white-space: normal; }
+.guided-options .sql-tile:disabled { opacity: .65; color: var(--muted); background: #f5f5ef; }
+.guided-options .sql-tile[aria-pressed=true] { border-color: #547c5b; background: #dcebd7; }
+.guided-hint { padding: 8px 9px; border: 1px solid #cddcc9; border-radius: 7px; background: var(--card); color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.guided-hint > strong { display: block; margin-bottom: 3px; color: var(--green); font-size: 12px; }
+.guided-hint code, .guided-slot-current code { font-family: var(--mono); color: var(--green); }
+.guided-slot-nav { display: flex; justify-content: flex-start; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.guided-slot-nav [data-action=guided-next] { margin-left: auto; }
+.guided-undo { display: flex; justify-content: flex-end; margin: 0 14px 10px; }
 .card-guidance { margin: 11px 14px 0; padding: 8px 10px; border-left: 3px solid #6b8f72; border-radius: 0 5px 5px 0; background: #edf3e8; color: var(--green); font-size: 13px; }
 .card-guidance-example { margin: 10px 14px 0; }
 .card-guidance-example figcaption { color: var(--green); font-size: 12px; font-weight: 750; }
@@ -364,6 +382,8 @@ p { line-height: 1.65; }
   .stage-track button { align-items: flex-start; justify-content: center; flex-direction: column; padding: 6px; font-size: 10px; }
   .card-builder-grid, .card-builder-grid.guided { grid-template-columns: minmax(0, 1fr); }
   .sql-tile, .tile-remove { min-height: 44px; }
+  .guided-slot { margin-right: 9px; margin-left: 9px; padding: 10px; }
+  .guided-options .sql-tile { padding-right: 7px; padding-left: 7px; }
   .tile-remove { flex-basis: 44px; }
   .concept-steps { grid-auto-flow: row; gap: 19px; }
   .concept-step:not(:last-child)::before { top: calc(100% + 3px); left: 50%; height: 12px; width: 0; border-top: 0; border-left: 1.5px solid #6a836e; }

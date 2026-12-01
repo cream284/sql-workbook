@@ -29,12 +29,14 @@ export interface Question {
   prompt: string;
   type: 'choice' | 'sql' | 'cards';
   options?: string[];
+  optionFeedback?: string[];
   answer?: number;
   sql?: string;
   ordered?: boolean;
   check?: string;
   cards?: SqlCard[];
   slots?: CardSlot[];
+  guidedOptions?: string[][];
   mode?: 'assemble' | 'repair' | 'multi';
   guidance?: {
     opening: string;
@@ -53,6 +55,7 @@ export interface Grade {
   concept: string;
   correct: boolean;
   explanation: string;
+  misconception?: string;
   answer?: number;
   sql?: string;
 }
@@ -162,17 +165,25 @@ export function assembleCards(question: Question, placement: (string | null)[]):
   return clauses.join(' ');
 }
 
-export function gradeQuestion(question: Question, attempt: Answer | undefined, expected?: SqlEvidence): Grade {
+export function gradeQuestion(
+  question: Question, attempt: Answer | undefined, expected?: SqlEvidence, showOptionFeedback = false,
+): Grade {
   const grade = {
     id: question.id,
     concept: question.concept,
     explanation: question.explanation,
   };
   if (question.type === 'choice') {
+    const choice = attempt && 'choice' in attempt ? attempt.choice : undefined;
+    const correct = choice !== undefined && choice === question.answer;
+    const misconception = showOptionFeedback && choice !== undefined && !correct
+      ? question.optionFeedback?.[choice]
+      : undefined;
     return {
       ...grade,
-      correct: Boolean(attempt && 'choice' in attempt && attempt.choice === question.answer),
+      correct,
       answer: question.answer,
+      ...(misconception ? { misconception } : {}),
     };
   }
   if (!expected) throw new Error(`Missing SQL reference for ${question.id}`);

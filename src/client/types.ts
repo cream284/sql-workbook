@@ -28,6 +28,7 @@ export interface CardQuestion extends Question {
   mode?: 'assemble' | 'repair' | 'multi'
   cards: { id: string; sql: string; label: string; retired?: boolean }[]
   slots: { label: string; prefix?: string; suffix?: string; initial?: string; stage?: string }[]
+  guidedOptions?: string[][]
   guidance?: {
     opening: string
     slots: string[]
@@ -75,6 +76,7 @@ export interface Activity extends Omit<LessonSummary, 'status' | 'kind'> {
   kind: 'lesson' | 'exam' | 'review'
   explanation: string[]
   visual?: LessonVisual
+  beginner?: { goal: string; glossary: { sql: string; label: string }[] }
   example: string
   exampleGuide?: { caption: string; steps: { sql: string; label: string; effect: string }[] }
   questions: Question[]
@@ -105,6 +107,7 @@ export interface QuestionResult {
   correct: boolean
   concept: string
   explanation: string
+  misconception?: string
   answer?: number
   sql?: string
 }

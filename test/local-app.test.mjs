@@ -74,14 +74,28 @@ test("account drafts, stale writes, repeat submissions, unlock, and answer isola
   const lesson = await json("/api/lessons/1", context);
   assert.equal(lesson.draft, null);
   assert.equal(lesson.kind, "lesson");
+  const privateLesson = course.lessons[0];
+  assert.deepEqual(lesson.beginner, privateLesson.beginner);
   for (const question of lesson.questions) {
+    const definition = privateLesson.questions.find(item => item.id === question.id);
+    assert.deepEqual(question.guidedOptions, definition.guidedOptions);
     assert(!Object.hasOwn(question, "answer"));
     assert(!Object.hasOwn(question, "sql"));
     assert(!Object.hasOwn(question, "explanation"));
     assert(!Object.hasOwn(question, "solutionCards"));
+    assert(!Object.hasOwn(question, "optionFeedback"));
   }
 
-  const choice = course.lessons[0].questions.find(question => question.type === "choice");
+  const choice = privateLesson.questions.find(question => question.type === "choice");
+  const wrongChoice = (choice.answer + 1) % choice.options.length;
+  for (const value of [choice.answer, wrongChoice]) {
+    const response = await json("/api/feedback/1", {
+      ...context, method: "POST", body: { questionId: choice.id, answer: { choice: value } },
+    });
+    assert.equal(response.correct, value === choice.answer);
+    assert.equal(response.misconception, value === wrongChoice ? choice.optionFeedback?.[value] : undefined);
+    assert(!Object.hasOwn(response, "optionFeedback"));
+  }
   const partialAnswers = { [choice.id]: { choice: choice.answer } };
   const version = lesson.version ?? bootstrap.version;
   const draftPayload = { version, revision: 0, answers: partialAnswers, index: 0, practiceIndex: 0 };
@@ -104,7 +118,7 @@ test("account drafts, stale writes, repeat submissions, unlock, and answer isola
   assert.equal(isolated.draft, null);
 
   const answers = allAnswers(course.lessons[0], expected);
-  answers[choice.id] = { choice: (choice.answer + 1) % choice.options.length };
+  answers[choice.id] = { choice: wrongChoice };
   const payload = {
     activityId: "1",
     version,
@@ -116,6 +130,7 @@ test("account drafts, stale writes, repeat submissions, unlock, and answer isola
   assert.equal(first.completed, true);
   assert.equal(first.total, lesson.questions.length);
   assert.equal(first.correctCount, lesson.questions.length - 1);
+  assert.equal(first.results.find(result => result.id === choice.id).misconception, choice.optionFeedback?.[wrongChoice]);
   const replay = await json("/api/submissions", { ...context, method: "POST", body: payload });
   assert.deepEqual(replay, first);
 
@@ -157,6 +172,11 @@ test("completing the entire course unlocks both exams and resumes exam drafts", 
     let revision = 0;
 
     if (isExam) {
+      assert.equal(activity.beginner, undefined);
+      for (const question of activity.questions) {
+        assert(!Object.hasOwn(question, "guidedOptions"));
+        assert(!Object.hasOwn(question, "optionFeedback"));
+      }
       const examQuestion = lesson.questions.find(question => question.type === "cards") ?? lesson.questions[0];
       const published = activity.questions.find(question => question.id === examQuestion.id);
       assert(!Object.hasOwn(published, "answer"));

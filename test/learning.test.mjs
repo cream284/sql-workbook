@@ -65,6 +65,20 @@ test("SQL submission requires a query, and choice index zero is a valid answer",
   assert.equal(gradeQuestion({ ...question, type: "choice", answer: 0 }, { choice: 0 }).correct, true);
 });
 
+test("beginner feedback explains only the chosen misconception in eligible wrong answers", () => {
+  const question = {
+    id: "q", type: "choice", concept: "alias", answer: 0, explanation: "An alias changes the heading.",
+    optionFeedback: ["", "The stored value does not change.", "The table name stays the same."],
+  };
+  const incorrect = gradeQuestion(question, { choice: 2 }, undefined, true);
+  assert.equal(incorrect.correct, false);
+  assert.equal(incorrect.misconception, question.optionFeedback[2]);
+  assert.equal(incorrect.explanation, question.explanation);
+  assert.equal(gradeQuestion(question, { choice: 0 }, undefined, true).misconception, undefined);
+  assert.equal(gradeQuestion(question, undefined, undefined, true).misconception, undefined);
+  assert.equal(gradeQuestion(question, { choice: 2 }).misconception, undefined);
+});
+
 const cardQuestion = {
   id: "cards",
   concept: "where",
