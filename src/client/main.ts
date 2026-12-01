@@ -575,6 +575,15 @@ async function selectCourse(course: CourseId, carryOver: boolean) {
     window.history.replaceState(null, '', '#home')
     window.location.reload()
   } catch (error) {
+    if (error instanceof ApiError && error.status === 0) {
+      // The course may have changed even if its response did not reach this tab.
+      try {
+        await refresh()
+      } catch (refreshError) {
+        if (refreshError instanceof ApiError &&
+            (refreshError.code === 'course_scope_changed' || refreshError.code === 'learner_scope_changed')) return
+      }
+    }
     courseSwitching = false
     courseSwitchError = error instanceof Error ? error.message : '학습 과정을 바꿀 수 없습니다.'
     render()
