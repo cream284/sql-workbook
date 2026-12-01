@@ -44,6 +44,7 @@ export interface Draft {
   answers: Record<string, Answer>
   stage?: Stage
   index?: number
+  practiceIndex?: number
 }
 
 export interface LessonSummary {

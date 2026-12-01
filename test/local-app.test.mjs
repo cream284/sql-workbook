@@ -84,7 +84,13 @@ test("account drafts, stale writes, repeat submissions, unlock, and answer isola
   const choice = course.lessons[0].questions.find(question => question.type === "choice");
   const partialAnswers = { [choice.id]: { choice: choice.answer } };
   const version = lesson.version ?? bootstrap.version;
-  const draftPayload = { version, revision: 0, answers: partialAnswers, index: 0 };
+  const draftPayload = { version, revision: 0, answers: partialAnswers, index: 0, practiceIndex: 0 };
+  const invalidPractice = await request("/api/drafts/1", {
+    ...context,
+    method: "PUT",
+    body: { ...draftPayload, practiceIndex: lesson.questions.filter(question => question.type !== "choice").length },
+  });
+  assert.equal(invalidPractice.status, 400);
   const saved = await json("/api/drafts/1", { ...context, method: "PUT", body: draftPayload });
   assert.equal(saved.revision, 1);
   const stale = await request("/api/drafts/1", { ...context, method: "PUT", body: draftPayload });
@@ -93,6 +99,7 @@ test("account drafts, stale writes, repeat submissions, unlock, and answer isola
   const restored = await json("/api/lessons/1", context);
   assert.deepEqual(restored.draft.answers, partialAnswers);
   assert.equal(restored.draft.index, 0);
+  assert.equal(restored.draft.practiceIndex, 0);
   const isolated = await json("/api/lessons/1", { email: secondEmail });
   assert.equal(isolated.draft, null);
 

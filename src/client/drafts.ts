@@ -5,6 +5,7 @@ interface DraftData {
   answers: Record<string, Answer>
   stage: Stage
   index: number
+  practiceIndex?: number
 }
 
 interface PendingDraft {
@@ -20,6 +21,7 @@ const prefix = (user: string) => `sql-workbook:draft:${encodeURIComponent(user)}
 const canonical = (value: DraftData) => JSON.stringify([
   value.stage,
   value.index,
+  value.practiceIndex,
   Object.entries(value.answers).sort(([left], [right]) => left.localeCompare(right))
     .map(([id, answer]) => [id, Object.entries(answer).sort(([left], [right]) => left.localeCompare(right))]),
 ])
@@ -136,6 +138,7 @@ export class DraftSession {
       answers,
       stage: this.activity.kind === 'lesson' ? (draft?.stage ?? defaultStage) : 'quiz',
       index: Math.max(0, Math.min(draft?.index ?? 0, Math.max(0, this.activity.questions.length - 1))),
+      practiceIndex: this.activity.kind === 'lesson' ? draft?.practiceIndex : undefined,
     }
   }
 

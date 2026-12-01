@@ -136,6 +136,7 @@ interface Progress {
   answers: Answers;
   stage?: string;
   index?: number;
+  practiceIndex?: number;
 }
 
 interface StoredDraft {
@@ -665,6 +666,14 @@ async function saveDraft(
     if (typeof body.index !== 'number' || !Number.isInteger(body.index) || body.index < 0 ||
         body.index > questions.length) throw new ApiError(400, '문제 위치가 올바르지 않습니다.');
     progress.index = body.index;
+  }
+  if (body.practiceIndex !== undefined) {
+    const practiceCount = lesson.questions.filter(question => question.type !== 'choice').length;
+    if (kind !== 'lesson' || typeof body.practiceIndex !== 'number' || !Number.isInteger(body.practiceIndex) ||
+        body.practiceIndex < 0 || body.practiceIndex >= practiceCount) {
+      throw new ApiError(400, '실습 위치가 올바르지 않습니다.');
+    }
+    progress.practiceIndex = body.practiceIndex;
   }
   const payload = JSON.stringify(progress);
   if (new TextEncoder().encode(payload).byteLength > 80_000) throw new ApiError(413, '답안이 너무 길어 저장할 수 없습니다.');

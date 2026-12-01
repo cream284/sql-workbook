@@ -62,7 +62,6 @@ let schemaOpen = false
 let schema: SqlResult | undefined
 let schemaRequest: Promise<SqlResult> | undefined
 let schemaVersion: string | undefined
-let practiceQuestionIndex = 0
 let exampleGuideIndex = 0
 let revisitingConcept = false
 const selectedCards = new Map<string, CardSelection>()
@@ -436,23 +435,36 @@ function lessonConcept(activity: Activity, readOnly = false) {
 }
 
 function lessonPracticeQuestions(activity: Activity) {
-  const cards = activity.questions.filter(isCardQuestion)
-  if (cards.length) return cards
-  const legacySql = activity.questions.find(question => question.type === 'sql')
-  return legacySql ? [legacySql] : []
+  return activity.questions.filter(question => question.type !== 'choice')
+}
+
+function currentPracticeIndex(session: DraftSession) {
+  const questions = lessonPracticeQuestions(session.activity)
+  const firstUnanswered = questions.findIndex(question => !done(question, session.data.answers))
+  const lastIndex = Math.max(0, questions.length - 1)
+  const preferred = session.data.practiceIndex ?? (firstUnanswered >= 0 ? firstUnanswered : lastIndex)
+  return Math.min(Math.max(0, preferred), lastIndex)
 }
 
 function lessonPractice(activity: Activity) {
   const questions = lessonPracticeQuestions(activity)
-  const practiceQuestion = questions[practiceQuestionIndex]
+  const index = active ? currentPracticeIndex(active) : 0
+  const practiceQuestion = questions[index]
   return `<section class="activity-card stage-content"><h2>SQL 실습</h2>
     ${questions.length > 1 ? `<div class="practice-questions" role="group" aria-label="실습 문제">
-      ${questions.map((question, index) => `<button class="button secondary small" type="button"
-        data-action="practice-question" data-index="${index}" aria-pressed="${index === practiceQuestionIndex}"
-        ${!canAnswer() ? 'disabled' : ''}>실습 ${index + 1}${active && done(question, active.data.answers) ? ' · 작성 완료' : ''}</button>`).join('')}
+      ${questions.map((question, number) => `<button class="button secondary small" type="button"
+        data-action="practice-question" data-index="${number}" aria-pressed="${number === index}"
+        ${!canAnswer() ? 'disabled' : ''}>실습 ${number + 1}${active && done(question, active.data.answers) ? ' · 작성 완료' : ''}</button>`).join('')}
     </div>` : ''}
     ${practiceQuestion ? questionContent(practiceQuestion, true, active?.data.stage === 'practice') : `<p>${escapeHtml(activity.summary)}</p>`}
-    <div class="activity-actions"><button class="button secondary" type="button" data-action="stage" data-stage="concept">이전</button><button class="button primary" type="button" data-action="stage" data-stage="quiz">확인 퀴즈 <span aria-hidden="true">→</span></button></div>
+    <div class="activity-actions">
+      ${index > 0
+        ? `<button class="button secondary" type="button" data-action="practice-question" data-index="${index - 1}">이전 실습</button>`
+        : '<button class="button secondary" type="button" data-action="stage" data-stage="concept">이전</button>'}
+      ${index < questions.length - 1
+        ? `<button class="button primary" type="button" data-action="practice-question" data-index="${index + 1}">다음 실습 <span aria-hidden="true">→</span></button>`
+        : '<button class="button primary" type="button" data-action="stage" data-stage="quiz">확인 퀴즈 <span aria-hidden="true">→</span></button>'}
+    </div>
   </section>`
 }
 
@@ -465,37 +477,43 @@ function lessonChallenge(activity: Activity) {
   </section>`
 }
 
-function hasSeparateConfirmation(activity: Activity) {
-  return bootstrap?.courseId === '60' && activity.kind === 'lesson'
+function quizQuestions(activity: Activity) {
+  if (activity.kind !== 'lesson') return activity.questions
+  const confirmation = activity.questions.filter(question => question.type === 'choice')
+  return confirmation.length ? confirmation : activity.questions
 }
 
-function quizQuestions(activity: Activity) {
-  return hasSeparateConfirmation(activity)
-    ? activity.questions.filter(question => question.type === 'choice')
-    : activity.questions
+function openUnansweredPractice(session: DraftSession) {
+  if (quizQuestions(session.activity) === session.activity.questions) return false
+  const index = lessonPracticeQuestions(session.activity).findIndex(question => !done(question, session.data.answers))
+  if (index < 0) return false
+  session.update({ stage: 'practice', practiceIndex: index })
+  message = `실습 ${index + 1}번의 답을 작성하면 확인 퀴즈로 넘어갈 수 있어요.`
+  return true
 }
 
 function renderQuiz(session: DraftSession) {
   const { activity, data } = session
   const isTimed = activity.kind === 'exam'
   const questions = quizQuestions(activity)
-  const question = questions[data.index]
+  const index = Math.min(data.index, questions.length - 1)
+  const question = questions[index]
   const answered = questions.filter(item => done(item, data.answers)).length
   if (!question) return `<section class="activity-card stage-content"><h2>지금 풀 복습 문제가 없어요</h2><a class="button primary" href="#home">학습 지도로</a></section>`
   const total = questions.length
-  const last = data.index === total - 1
+  const last = index === total - 1
   const challenge = activity.challenge
   return `<section class="activity-card stage-content">
     <div class="quiz-header"><h2>${activity.kind === 'lesson' ? '확인 퀴즈' : isTimed ? '시험 문제' : '복습 문제'}</h2><span>${answered} / ${total} 답변</span></div>
-    <ol class="questions" aria-label="문항 목록">${questions.map((item, index) => `<li><button type="button" data-action="question" data-index="${index}" class="${data.index === index ? 'current ' : ''}${done(item, data.answers) ? 'answered' : ''}" aria-label="${index + 1}번${done(item, data.answers) ? ' 답변 완료' : ''}" ${data.index === index ? 'aria-current="step"' : ''}>${index + 1}</button></li>`).join('')}</ol>
-    <p class="eyebrow question-kicker">문항 ${data.index + 1}</p>
+    <ol class="questions" aria-label="문항 목록">${questions.map((item, number) => `<li><button type="button" data-action="question" data-index="${number}" class="${index === number ? 'current ' : ''}${done(item, data.answers) ? 'answered' : ''}" aria-label="${number + 1}번${done(item, data.answers) ? ' 답변 완료' : ''}" ${index === number ? 'aria-current="step"' : ''}>${number + 1}</button></li>`).join('')}</ol>
+    <p class="eyebrow question-kicker">문항 ${index + 1}</p>
     ${questionContent(question, !isTimed)}
     ${challenge && last ? '<button class="button secondary challenge-entry" type="button" data-action="stage" data-stage="challenge">선택 도전 · 10분 <span aria-hidden="true">→</span></button>' : ''}
     ${confirmSubmit ? `<div class="notice warning">미응답 ${total - answered}문항은 오답으로 채점됩니다. 답안을 제출할까요?</div>` : ''}
     <div class="activity-actions">
-      ${data.index > 0 ? `<button class="button secondary" type="button" data-action="question" data-index="${data.index - 1}">이전 문제</button>` : activity.kind === 'lesson' ? '<button class="button secondary" type="button" data-action="stage" data-stage="practice">실습으로</button>' : ''}
+      ${index > 0 ? `<button class="button secondary" type="button" data-action="question" data-index="${index - 1}">이전 문제</button>` : activity.kind === 'lesson' ? '<button class="button secondary" type="button" data-action="stage" data-stage="practice">실습으로</button>' : ''}
       ${last ? `<button class="button primary" type="button" data-action="submit" ${busy || session.conflict ? 'disabled' : ''}>${busy ? '처리 중…' : confirmSubmit ? '최종 제출' : isTimed ? '시험 제출' : '답안 제출'}<span aria-hidden="true"> →</span></button>` :
-      `<button class="button primary" type="button" data-action="question" data-index="${data.index + 1}">다음 문제 <span aria-hidden="true">→</span></button>`}
+      `<button class="button primary" type="button" data-action="question" data-index="${index + 1}">다음 문제 <span aria-hidden="true">→</span></button>`}
     </div>
   </section>`
 }
@@ -610,7 +628,6 @@ async function navigate() {
   busy = false
   confirmSubmit = false
   schemaOpen = false
-  practiceQuestionIndex = 0
   exampleGuideIndex = 0
   revisitingConcept = false
   selectedCards.clear()
@@ -717,16 +734,20 @@ function updateAnswer(id: string, answer: Answer) {
   if (bootstrap) clearPending(localScope(bootstrap), session.activity.id)
   const previous = session.data.answers[id]
   const merged = previous?.revealed ? { ...answer, revealed: true } : answer
-  session.update({ answers: { ...session.data.answers, [id]: merged } })
+  session.update({
+    answers: { ...session.data.answers, [id]: merged },
+    ...(session.data.stage === 'practice' ? { practiceIndex: currentPracticeIndex(session) } : {}),
+  })
   delete feedback[id]
   const feedbackBlock = document.getElementById('feedback-' + id)
   if (feedbackBlock) feedbackBlock.innerHTML = ''
+  const questions = quizQuestions(session.activity)
   const status = root.querySelector('.quiz-header > span')
-  if (status) status.textContent = `${session.activity.questions.filter(question => done(question, session.data.answers)).length} / ${session.activity.questions.length} 답변`
-  const itemIndex = session.activity.questions.findIndex(question => question.id === id)
+  if (status) status.textContent = `${questions.filter(question => done(question, session.data.answers)).length} / ${questions.length} 답변`
+  const itemIndex = questions.findIndex(question => question.id === id)
   const item = root.querySelector<HTMLButtonElement>(`.questions button[data-index="${itemIndex}"]`)
   if (item && itemIndex >= 0) {
-    const answered = done(session.activity.questions[itemIndex], session.data.answers)
+    const answered = done(questions[itemIndex], session.data.answers)
     item.classList.toggle('answered', answered)
     item.setAttribute('aria-label', `${itemIndex + 1}번${answered ? ' 답변 완료' : ''}`)
   }
@@ -746,7 +767,7 @@ function getQuestion(id: string) {
 function revealWalkthrough(id: string) {
   const session = active
   if (!session || !canAnswer() || session.activity.kind !== 'lesson' || session.data.stage !== 'practice') return
-  const question = lessonPracticeQuestions(session.activity)[practiceQuestionIndex]
+  const question = lessonPracticeQuestions(session.activity)[currentPracticeIndex(session)]
   const revealed = shownWalkthroughSteps.get(id) ?? 0
   if (question?.id !== id || !isCardQuestion(question) || !question.walkthrough?.steps[revealed]) return
   const answer = session.data.answers[id]
@@ -938,13 +959,8 @@ async function submit() {
   const scope = localScope(bootstrap)
   const missing = activity.questions.findIndex(question => !done(question, session.data.answers))
   if (activity.kind !== 'exam' && missing >= 0) {
-    const unanswered = activity.questions[missing]
-    if (hasSeparateConfirmation(activity) && isCardQuestion(unanswered)) {
-      practiceQuestionIndex = lessonPracticeQuestions(activity).indexOf(unanswered)
-      session.update({ stage: 'practice' })
-      message = '먼저 SQL 실습에 카드를 배치해 주세요. 확인 퀴즈 답안은 저장했습니다.'
-    } else {
-      session.update({ index: quizQuestions(activity).indexOf(unanswered) })
+    if (!openUnansweredPractice(session)) {
+      session.update({ index: quizQuestions(activity).indexOf(activity.questions[missing]) })
       message = '확인 퀴즈의 모든 문제에 답해 주세요.'
     }
     render()
@@ -1073,10 +1089,14 @@ root.addEventListener('click', event => {
   if (action === 'practice-question' && canAnswer() && active?.data.stage === 'practice') {
     const selected = Number(index)
     if (lessonPracticeQuestions(active.activity)[selected]) {
-      practiceQuestionIndex = selected
+      active.update({ practiceIndex: selected })
       message = ''
       render()
-      root.querySelector<HTMLElement>(`[data-action="practice-question"][data-index="${selected}"]`)?.focus({ preventScroll: true })
+      if (target.closest('.activity-actions')) {
+        root.querySelector<HTMLElement>('.stage-content h2')?.scrollIntoView({ block: 'nearest' })
+      } else {
+        root.querySelector<HTMLElement>(`.practice-questions [data-index="${selected}"]`)?.focus({ preventScroll: true })
+      }
     }
   }
   if (action === 'walkthrough-next' && id) revealWalkthrough(id)
@@ -1097,9 +1117,12 @@ root.addEventListener('click', event => {
   }
   if (action === 'stage' || action === 'question') {
     if (!canAnswer() || !active) return
-    if (action === 'stage') active.update({ stage: stage as Stage })
-    else active.update({ index: Number(index) })
     message = ''
+    if (action === 'stage') {
+      if (stage !== 'quiz' || !openUnansweredPractice(active)) active.update({ stage: stage as Stage })
+    } else if (quizQuestions(active.activity)[Number(index)]) {
+      active.update({ index: Number(index) })
+    }
     confirmSubmit = false
     render()
     root.querySelector<HTMLElement>('.stage-content h2')?.scrollIntoView({ block: 'nearest' })
